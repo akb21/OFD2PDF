@@ -371,7 +371,7 @@ tasks.register('packageWindows', Exec) {
         def outputDir = packageDestDir.get().asFile
         def runtimeModules = runtimeModulesFile.get().asFile.text.trim()
         outputDir.mkdirs()
-        def args = windowsInstallerLocaleArgs + baseJpackageAppArgs('exe') + [
+        def args = baseJpackageAppArgs('exe') + windowsInstallerLocaleArgs + [
                 '--dest', outputDir.absolutePath,
                 '--input', packageInputDir.get().asFile.absolutePath,
                 '--main-jar', mainJarName,
