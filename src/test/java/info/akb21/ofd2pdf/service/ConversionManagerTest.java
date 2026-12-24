@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.ArrayList;
 import org.junit.jupiter.api.Test;
 
 class ConversionManagerTest {
@@ -119,6 +120,63 @@ class ConversionManagerTest {
         assertEquals(0, summary.skipped());
         assertEquals(TaskStatus.SUCCESS, successTask.getTaskStatus());
         assertEquals(TaskStatus.FAILED, failedTask.getTaskStatus());
+    }
+
+    @Test
+    void shouldFailTimedOutTasksAndNotWaitForever() {
+        ConversionManager manager = new ConversionManager((ofdPath, pdfPath, overwrite) -> {
+            try {
+                Thread.sleep(TimeUnit.SECONDS.toMillis(5));
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+            return new ConversionResult(ofdPath, pdfPath, TaskStatus.SUCCESS, "转换成功", 0);
+        }, 1, 1, TimeUnit.SECONDS);
+
+        ConversionTask first = task("timeout-1");
+        ConversionTask second = task("timeout-2");
+        List<String> messages = new ArrayList<>();
+
+        BatchSummary summary = manager.convertAll(
+            List.of(first, second),
+            task -> true,
+            (task, update) -> messages.add(update.message())
+        );
+
+        assertEquals(2, summary.total());
+        assertEquals(0, summary.success());
+        assertEquals(2, summary.failed());
+        assertEquals(0, summary.skipped());
+        assertEquals(TaskStatus.FAILED, first.getTaskStatus());
+        assertEquals(TaskStatus.FAILED, second.getTaskStatus());
+        assertTrue(messages.stream().anyMatch(message -> message.equals("转换超时")), "messages=" + messages);
+    }
+
+    @Test
+    void shouldRenameDuplicateBatchTargets() throws IOException {
+        ConversionManager manager = new ConversionManager((ofdPath, pdfPath, overwrite) ->
+            new ConversionResult(ofdPath, pdfPath, TaskStatus.SUCCESS, "转换成功", 0),
+            2
+        );
+        Path directory = Files.createTempDirectory("ofd2pdf-conflict");
+        ConversionTask first = new ConversionTask(directory.resolve("A/发票.ofd"), directory.resolve("发票.pdf"));
+        ConversionTask second = new ConversionTask(directory.resolve("B/发票.ofd"), directory.resolve("发票.pdf"));
+
+        List<String> messages = new ArrayList<>();
+        BatchSummary summary = manager.convertAll(
+            List.of(first, second),
+            task -> true,
+            (task, update) -> {
+                task.setStatus(update.status());
+                task.setMessage(update.message());
+                messages.add(update.message());
+            }
+        );
+
+        assertEquals(directory.resolve("发票.pdf").toAbsolutePath().normalize(), first.getTargetPath().toAbsolutePath().normalize());
+        assertEquals(directory.resolve("发票_2.pdf").toAbsolutePath().normalize(), second.getTargetPath().toAbsolutePath().normalize());
+        assertEquals(2, summary.success());
+        assertTrue(messages.stream().anyMatch(message -> message.contains("已改为 发票_2.pdf")));
     }
 
     private static ConversionTask task(String name) {
