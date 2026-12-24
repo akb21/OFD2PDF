@@ -5,8 +5,7 @@ import info.akb21.ofd2pdf.model.TaskStatus;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import org.ofdrw.converter.export.OFDExporter;
-import org.ofdrw.converter.export.PDFExporterIText;
+import org.ofdrw.converter.export.PDFExporter;
 
 public class OfdrwConverterService implements OfdConverterService {
     @Override
@@ -16,7 +15,7 @@ public class OfdrwConverterService implements OfdConverterService {
             validateInput(ofdPath);
             prepareOutput(pdfPath, overwrite);
 
-            try (OFDExporter exporter = new PDFExporterIText(ofdPath, pdfPath)) {
+            try (PDFExporter exporter = new PDFExporter(ofdPath, pdfPath)) {
                 exporter.export();
             }
 

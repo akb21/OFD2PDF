@@ -21,6 +21,7 @@
 - 默认在原文件旁边生成同名 `.pdf`
 - 支持指定统一的输出目录
 - 支持批量转换
+- PDF 转换属于有损格式迁移，复杂图形、字体和电子签章可能无法完全保真；仅预览 OFD 时建议使用 [ofdrw-viewer](https://github.com/ofdrw/ofdrw-viewer)
 
 ## 下载安装
 
@@ -32,11 +33,11 @@
 - Linux x64：`.deb`
 - Linux arm64：`.deb`
 
-常见文件名示例：
+文件名格式示例：
 
-- `ofd2pdf-0.1.5-windows-x64-20260406.exe`
-- `ofd2pdf-0.1.5-linux-x64-20260406.deb`
-- `ofd2pdf-0.1.5-linux-arm64-20260406.deb`
+- `ofd2pdf-0.1.7-windows-x64-<日期>.exe`
+- `ofd2pdf-0.1.7-linux-x64-<日期>.deb`
+- `ofd2pdf-0.1.7-linux-arm64-<日期>.deb`
 
 说明：
 
