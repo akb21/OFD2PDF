@@ -5,29 +5,57 @@ import info.akb21.ofd2pdf.model.ConversionResult;
 import info.akb21.ofd2pdf.model.ConversionTask;
 import info.akb21.ofd2pdf.model.TaskStatus;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.concurrent.Callable;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class ConversionManager {
     private final OfdConverterService converterService;
     private final int parallelism;
+    private final long timeout;
+    private final TimeUnit timeoutUnit;
 
     public ConversionManager(OfdConverterService converterService) {
         this(converterService, Math.max(1, Runtime.getRuntime().availableProcessors()));
     }
 
     public ConversionManager(OfdConverterService converterService, int parallelism) {
-        this.converterService = converterService;
-        this.parallelism = Math.max(1, parallelism);
+        this(converterService, parallelism, 5, TimeUnit.MINUTES);
     }
 
+    public ConversionManager(OfdConverterService converterService, int parallelism, long timeoutSeconds) {
+        this(converterService, parallelism, timeoutSeconds, TimeUnit.SECONDS);
+    }
+
+    public ConversionManager(OfdConverterService converterService, int parallelism, long timeout, TimeUnit timeoutUnit) {
+        this.converterService = converterService;
+        this.parallelism = Math.max(1, parallelism);
+        if (timeout <= 0) {
+            throw new IllegalArgumentException("超时时间必须大于零");
+        }
+        this.timeout = timeout;
+        this.timeoutUnit = timeoutUnit == null ? TimeUnit.MINUTES : timeoutUnit;
+    }
+
+    /**
+     * Handler is called by worker threads.
+     * The handler must be thread-safe; JavaFX consumers must wrap UI updates in Platform.runLater().
+     */
     public BatchSummary convertAll(
             List<ConversionTask> tasks,
             Function<ConversionTask, Boolean> overwriteDecider,
@@ -35,6 +63,8 @@ public class ConversionManager {
     ) {
         List<PreparedTask> executableTasks = new ArrayList<>();
         int skipped = 0;
+
+        resolveBatchTargetConflicts(tasks, updateHandler);
 
         for (ConversionTask task : tasks) {
             if (Files.exists(task.getTargetPath())) {
@@ -60,6 +90,73 @@ public class ConversionManager {
         );
     }
 
+    private void resolveBatchTargetConflicts(
+            List<ConversionTask> tasks,
+            BiConsumer<ConversionTask, TaskUpdate> updateHandler
+    ) {
+        Set<String> reserved = new HashSet<>();
+        for (ConversionTask task : tasks) {
+            String key = normalizedTargetKey(task.getTargetPath());
+            reserved.add(key);
+        }
+
+        Map<String, Integer> seen = new HashMap<>();
+        for (ConversionTask task : tasks) {
+            String key = normalizedTargetKey(task.getTargetPath());
+            int occurrence = seen.getOrDefault(key, 0) + 1;
+            seen.put(key, occurrence);
+            if (occurrence == 1) {
+                continue;
+            }
+
+            Path current = task.getTargetPath();
+            Path renamed = uniqueSuffixPath(current, reserved, seen, occurrence);
+            reserved.add(normalizedTargetKey(renamed));
+            task.setTargetPath(renamed);
+            updateHandler.accept(
+                task,
+                new TaskUpdate(TaskStatus.PENDING, "输出重名，已改为 " + renamed.getFileName())
+            );
+            task.setMessage("输出重名，已改为 " + renamed.getFileName());
+        }
+    }
+
+    private Path uniqueSuffixPath(
+            Path original,
+            Set<String> reserved,
+            Map<String, Integer> seen,
+            int occurrence
+    ) {
+        String fileName = original.getFileName().toString();
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        String extension = dot > 0 ? fileName.substring(dot) : "";
+        int suffix = Math.max(2, occurrence);
+
+        while (true) {
+            String candidateName = base + "_" + suffix + extension;
+            Path candidate = original.resolveSibling(candidateName);
+            String candidateKey = normalizedTargetKey(candidate);
+            if (!reserved.contains(candidateKey)) {
+                return candidate;
+            }
+            suffix++;
+        }
+    }
+
+    private String normalizedTargetKey(Path target) {
+        Path normalized = target.toAbsolutePath().normalize();
+        String value = normalized.toString();
+        if (System.getProperty("os.name").toLowerCase(Locale.ROOT).startsWith("windows")) {
+            value = value.toLowerCase(Locale.ROOT);
+        }
+        return value;
+    }
+
+    /**
+     * Handler is called by worker threads.
+     * The handler must be thread-safe; JavaFX consumers must wrap UI updates in Platform.runLater().
+     */
     private BatchSummary executePreparedTasks(
             List<PreparedTask> preparedTasks,
             BiConsumer<ConversionTask, TaskUpdate> updateHandler
@@ -71,21 +168,44 @@ public class ConversionManager {
         ExecutorService executor = Executors.newFixedThreadPool(
             Math.min(parallelism, preparedTasks.size())
         );
+        ScheduledExecutorService watchdog = Executors.newScheduledThreadPool(1);
         try {
-            List<Callable<TaskStatus>> callables = preparedTasks
-                .stream()
-                .<Callable<TaskStatus>>map(task ->
-                    () -> runTask(task.task(), task.overwrite(), updateHandler)
-                )
-                .toList();
-
-            List<Future<TaskStatus>> futures = executor.invokeAll(callables);
+            Set<ConversionTask> startedTasks = ConcurrentHashMap.newKeySet();
+            Set<ConversionTask> canceledBeforeStart = ConcurrentHashMap.newKeySet();
+            Set<ConversionTask> timedOutTasks = ConcurrentHashMap.newKeySet();
+            List<Future<TaskStatus>> futures = new ArrayList<>();
+            for (PreparedTask task : preparedTasks) {
+                Future<TaskStatus> future = executor.submit(() ->
+                    runTask(task.task(), task.overwrite(), updateHandler, startedTasks, timedOutTasks)
+                );
+                final Future<TaskStatus> trackedFuture = future;
+                watchdog.schedule(
+                    () -> {
+                        if (!startedTasks.contains(task.task())) {
+                            canceledBeforeStart.add(task.task());
+                        }
+                        trackedFuture.cancel(true);
+                    },
+                    timeout,
+                    timeoutUnit
+                );
+                futures.add(future);
+            }
             int success = 0;
             int failed = 0;
             int skipped = 0;
 
-            for (Future<TaskStatus> future : futures) {
-                TaskStatus status = getTaskStatus(future);
+            for (int i = 0; i < futures.size(); i++) {
+                Future<TaskStatus> future = futures.get(i);
+                ConversionTask task = preparedTasks.get(i).task();
+                TaskStatus status = getTaskStatus(
+                    future,
+                    task,
+                    updateHandler,
+                    startedTasks,
+                    canceledBeforeStart,
+                    timedOutTasks
+                );
                 if (status == TaskStatus.SUCCESS) {
                     success++;
                 } else if (status == TaskStatus.SKIPPED) {
@@ -95,33 +215,68 @@ public class ConversionManager {
                 }
             }
             return new BatchSummary(preparedTasks.size(), success, failed, skipped);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("转换被中断", ex);
         } finally {
-            executor.shutdownNow();
+            watchdog.shutdownNow();
+            executor.shutdown();
+            try {
+                if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
+                    executor.shutdownNow();
+                }
+            } catch (InterruptedException ex) {
+                executor.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
-    private TaskStatus getTaskStatus(Future<TaskStatus> future) {
+    private TaskStatus getTaskStatus(
+            Future<TaskStatus> future,
+            ConversionTask task,
+            BiConsumer<ConversionTask, TaskUpdate> updateHandler,
+            Set<ConversionTask> startedTasks,
+            Set<ConversionTask> canceledBeforeStart,
+            Set<ConversionTask> timedOutTasks
+    ) {
         try {
             return future.get();
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("转换被中断", ex);
         } catch (ExecutionException ex) {
-            throw new IllegalStateException("转换执行失败", ex.getCause());
+            String message = "转换执行失败";
+            Throwable cause = ex.getCause();
+            if (cause != null && cause.getMessage() != null && !cause.getMessage().isBlank()) {
+                message = "转换执行失败：" + cause.getMessage();
+            }
+            task.setStatus(TaskStatus.FAILED);
+            task.setMessage(message);
+            updateHandler.accept(task, new TaskUpdate(TaskStatus.FAILED, message));
+            return TaskStatus.FAILED;
+        } catch (CancellationException ex) {
+            boolean started = startedTasks.contains(task) && !canceledBeforeStart.contains(task);
+            String message = started ? "转换超时" : "批次超时未执行";
+            timedOutTasks.add(task);
+            task.setStatus(TaskStatus.FAILED);
+            task.setMessage(message);
+            updateHandler.accept(task, new TaskUpdate(TaskStatus.FAILED, message));
+            return TaskStatus.FAILED;
         }
     }
 
     private TaskStatus runTask(
             ConversionTask task,
             boolean overwrite,
-            BiConsumer<ConversionTask, TaskUpdate> updateHandler
+            BiConsumer<ConversionTask, TaskUpdate> updateHandler,
+            Set<ConversionTask> startedTasks,
+            Set<ConversionTask> timedOutTasks
     ) {
+        startedTasks.add(task);
         updateHandler.accept(task, new TaskUpdate(TaskStatus.RUNNING, "正在转换"));
 
         ConversionResult result = converterService.convert(task.getSourcePath(), task.getTargetPath(), overwrite);
+        if (timedOutTasks.contains(task)) {
+            return TaskStatus.FAILED;
+        }
         updateHandler.accept(task, new TaskUpdate(result.status(), result.message()));
         return result.status();
     }
