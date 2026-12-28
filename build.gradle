@@ -46,6 +46,7 @@ def jpackageJlinkOptions = '--strip-debug --no-header-files --no-man-pages --str
 def execOperations = services.get(ExecOperations)
 
 repositories {
+    maven { url 'https://maven.aliyun.com/repository/public' }
     mavenCentral()
 }
 
