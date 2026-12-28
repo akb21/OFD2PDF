@@ -32,7 +32,7 @@ public class MainView {
     private final Button resetOutputButton = new Button("恢复同目录");
     private final Button startConversionButton = new Button("开始转换");
     private final Button openOutputButton = new Button("打开输出目录");
-    private final CheckBox recursiveScanCheckBox = new CheckBox("递归扫描");
+    private final CheckBox recursiveScanCheckBox = new CheckBox("包含子文件夹");
     private final Label summaryLabel = new Label();
     private final Label outputDirectoryLabel = new Label("输出目录：源文件同目录");
     private final Hyperlink aboutLink = new Hyperlink("关于");
