@@ -6,6 +6,7 @@ import info.akb21.ofd2pdf.service.OfdrwConverterService;
 import info.akb21.ofd2pdf.service.OutputPathResolver;
 import info.akb21.ofd2pdf.ui.MainController;
 import info.akb21.ofd2pdf.ui.MainView;
+import info.akb21.ofd2pdf.util.EmbeddedFontInstaller;
 import java.io.InputStream;
 import java.io.IOException;
 import java.util.Properties;
@@ -16,7 +17,9 @@ import javafx.stage.Stage;
 
 public class App extends Application {
     @Override
-    public void start(Stage stage) {
+    public void start(Stage stage) throws IOException {
+        EmbeddedFontInstaller.install();
+
         OutputPathResolver outputPathResolver = new OutputPathResolver();
         ConversionManager conversionManager = new ConversionManager(new OfdrwConverterService());
         AppPreferences preferences = new AppPreferences();
