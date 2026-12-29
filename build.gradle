@@ -6,7 +6,7 @@ plugins {
 import org.gradle.process.ExecOperations
 
 group = 'info.akb21'
-version = '0.1.7'
+version = '0.1.8'
 
 def appName = 'ofd2pdf'
 def appDisplayName = 'OFD 转 PDF'
@@ -293,7 +293,7 @@ tasks.register('packageNoRuntimeZip', Copy) {
 
     from(tasks.named('distZip'))
     into(noRuntimeDestDir)
-    rename { "${appName}-${project.version}-no-runtime-${packageDate}.zip" }
+    rename { "${appName}-${project.version}-${packagePlatform}-${packageArch}-no-runtime-${packageDate}.zip" }
 }
 
 tasks.register('packageAppImage', Exec) {

@@ -5,10 +5,10 @@
 ## 下载安装
 
 前往 [Releases](../../releases) 下载对应平台安装包：
-- Windows x64：`.exe`
-- Linux x64 / arm64：`.deb`
+- Windows x64：`.exe`（内置 Java）；或 `*-windows-x64-no-runtime-*.zip`
+- Linux x64 / arm64：`.deb`（内置 Java）；或对应平台的 `*-linux-*-no-runtime-*.zip`
 
-安装后即可直接启动，内置运行时，无需额外安装 Java。
+`.exe` 和 `.deb` 内置 Java，安装后即可启动。`no-runtime` ZIP 不含 Java 运行时，需自行安装 Java 25+；解压后在 Windows 运行 `bin\ofd2pdf.bat`，在 Linux 运行 `bin/ofd2pdf`。
 
 ## 使用说明
 

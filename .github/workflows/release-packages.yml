@@ -23,7 +23,7 @@ jobs:
             package_glob: build/jpackage/package/*.exe
             java_arch: x64
             java_distribution: microsoft
-            build_command: .\gradlew.bat --no-daemon clean packageWindows
+            build_command: .\gradlew.bat --no-daemon clean packageWindows packageNoRuntimeZip
           - label: linux-x64
             runner: ubuntu-24.04
             task: packageDeb
@@ -31,7 +31,7 @@ jobs:
             package_glob: build/jpackage/package/*.deb
             java_arch: x64
             java_distribution: microsoft
-            build_command: ./gradlew --no-daemon clean packageDeb
+            build_command: ./gradlew --no-daemon clean packageDeb packageNoRuntimeZip
           - label: linux-arm64
             runner: ubuntu-24.04-arm
             task: packageDeb
@@ -39,7 +39,7 @@ jobs:
             package_glob: build/jpackage/package/*.deb
             java_arch: aarch64
             java_distribution: microsoft
-            build_command: ./gradlew --no-daemon clean packageDeb
+            build_command: ./gradlew --no-daemon clean packageDeb packageNoRuntimeZip
 
     steps:
       - name: Checkout
@@ -84,6 +84,13 @@ jobs:
           if-no-files-found: error
           path: ${{ matrix.package_glob }}
 
+      - name: Upload no-runtime ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact_name }}-no-runtime
+          if-no-files-found: error
+          path: build/package-no-runtime/*.zip
+
   release:
     name: Publish Release
     runs-on: ubuntu-24.04
@@ -103,3 +110,6 @@ jobs:
             release-assets/windows-x64/*
             release-assets/linux-x64/*
             release-assets/linux-arm64/*
+            release-assets/windows-x64-no-runtime/*
+            release-assets/linux-x64-no-runtime/*
+            release-assets/linux-arm64-no-runtime/*
