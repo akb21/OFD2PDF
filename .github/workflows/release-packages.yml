@@ -53,7 +53,7 @@ jobs:
           architecture: ${{ matrix.java_arch }}
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Ensure Gradle wrapper is executable
         if: runner.os != 'Windows'
