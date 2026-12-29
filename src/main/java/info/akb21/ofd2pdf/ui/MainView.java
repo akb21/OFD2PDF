@@ -15,6 +15,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -32,7 +33,7 @@ public class MainView {
     private final Button resetOutputButton = new Button("恢复同目录");
     private final Button startConversionButton = new Button("开始转换");
     private final Button openOutputButton = new Button("打开输出目录");
-    private final CheckBox recursiveScanCheckBox = new CheckBox("递归扫描");
+    private final CheckBox recursiveScanCheckBox = new CheckBox("包含子文件夹");
     private final Label summaryLabel = new Label();
     private final Label outputDirectoryLabel = new Label("输出目录：源文件同目录");
     private final Hyperlink aboutLink = new Hyperlink("关于");
@@ -83,6 +84,7 @@ public class MainView {
         chooseOutputButton.setOnAction(event -> controller.chooseOutputDirectory());
         resetOutputButton.setOnAction(event -> controller.resetOutputDirectory());
         recursiveScanCheckBox.selectedProperty().addListener((obs, oldValue, newValue) -> controller.setRecursiveScan(newValue));
+        recursiveScanCheckBox.setTooltip(new Tooltip("勾选后将自动处理所选文件夹内所有层级的 .ofd 文件"));
         startConversionButton.setOnAction(event -> controller.startConversion());
         openOutputButton.setOnAction(event -> controller.openOutputDirectory());
         aboutLink.setOnAction(event -> controller.showAboutDialog());
