@@ -36,10 +36,13 @@ public class OfdrwConverterService implements OfdConverterService {
             Path tmp = Files.createTempFile(parent, ".ofd2pdf-", ".tmp");
             Files.delete(tmp);
             try {
+                throwIfInterrupted();
                 try (OFDExporter exporter = new PDFExporter(ofdPath, tmp)) {
                     exporter.export();
                 }
+                throwIfInterrupted();
                 try {
+                    throwIfInterrupted();
                     if (overwrite) {
                         Files.move(tmp, absoluteTarget,
                             StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -115,9 +118,13 @@ public class OfdrwConverterService implements OfdConverterService {
         }
 
         String exactMessage = ex.getMessage();
+        if ("转换已取消（超时）".equals(exactMessage)) {
+            return exactMessage;
+        }
         if ("目标文件已存在".equals(exactMessage) || "目标文件不可写".equals(exactMessage)) {
             return exactMessage;
         }
+
         if (ex instanceof FileAlreadyExistsException) {
             return "目标文件已存在";
         }
@@ -139,6 +146,12 @@ public class OfdrwConverterService implements OfdConverterService {
             return "转换失败";
         }
         return "转换失败：" + reason;
+    }
+
+    private void throwIfInterrupted() throws InterruptedException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("转换已取消（超时）");
+        }
     }
 
     private boolean isEncryptionException(Throwable ex) {

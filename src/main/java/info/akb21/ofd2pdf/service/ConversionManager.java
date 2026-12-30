@@ -18,6 +18,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
@@ -157,6 +159,10 @@ public class ConversionManager {
      * Handler is called by worker threads.
      * The handler must be thread-safe; JavaFX consumers must wrap UI updates in Platform.runLater().
      */
+    /**
+     * Runs each timeout from the moment its worker starts. Some exporters may ignore interruption and
+     * remain active until they finish naturally; the converter checks interruption before publishing output.
+     */
     private BatchSummary executePreparedTasks(
             List<PreparedTask> preparedTasks,
             BiConsumer<ConversionTask, TaskUpdate> updateHandler
@@ -170,25 +176,22 @@ public class ConversionManager {
         );
         ScheduledExecutorService watchdog = Executors.newScheduledThreadPool(1);
         try {
-            Set<ConversionTask> startedTasks = ConcurrentHashMap.newKeySet();
-            Set<ConversionTask> canceledBeforeStart = ConcurrentHashMap.newKeySet();
             Set<ConversionTask> timedOutTasks = ConcurrentHashMap.newKeySet();
+            Map<ConversionTask, Future<?>> taskFutures = new ConcurrentHashMap<>();
             List<Future<TaskStatus>> futures = new ArrayList<>();
             for (PreparedTask task : preparedTasks) {
-                Future<TaskStatus> future = executor.submit(() ->
-                    runTask(task.task(), task.overwrite(), updateHandler, startedTasks, timedOutTasks)
+                FutureTask<TaskStatus> future = new FutureTask<>(
+                    () -> runTask(
+                        task.task(),
+                        task.overwrite(),
+                        updateHandler,
+                        watchdog,
+                        timedOutTasks,
+                        taskFutures
+                    )
                 );
-                final Future<TaskStatus> trackedFuture = future;
-                watchdog.schedule(
-                    () -> {
-                        if (!startedTasks.contains(task.task())) {
-                            canceledBeforeStart.add(task.task());
-                        }
-                        trackedFuture.cancel(true);
-                    },
-                    timeout,
-                    timeoutUnit
-                );
+                taskFutures.put(task.task(), future);
+                executor.execute(future);
                 futures.add(future);
             }
             int success = 0;
@@ -202,8 +205,6 @@ public class ConversionManager {
                     future,
                     task,
                     updateHandler,
-                    startedTasks,
-                    canceledBeforeStart,
                     timedOutTasks
                 );
                 if (status == TaskStatus.SUCCESS) {
@@ -233,8 +234,6 @@ public class ConversionManager {
             Future<TaskStatus> future,
             ConversionTask task,
             BiConsumer<ConversionTask, TaskUpdate> updateHandler,
-            Set<ConversionTask> startedTasks,
-            Set<ConversionTask> canceledBeforeStart,
             Set<ConversionTask> timedOutTasks
     ) {
         try {
@@ -253,12 +252,10 @@ public class ConversionManager {
             updateHandler.accept(task, new TaskUpdate(TaskStatus.FAILED, message));
             return TaskStatus.FAILED;
         } catch (CancellationException ex) {
-            boolean started = startedTasks.contains(task) && !canceledBeforeStart.contains(task);
-            String message = started ? "转换超时" : "批次超时未执行";
             timedOutTasks.add(task);
             task.setStatus(TaskStatus.FAILED);
-            task.setMessage(message);
-            updateHandler.accept(task, new TaskUpdate(TaskStatus.FAILED, message));
+            task.setMessage("转换超时");
+            updateHandler.accept(task, new TaskUpdate(TaskStatus.FAILED, "转换超时"));
             return TaskStatus.FAILED;
         }
     }
@@ -267,18 +264,30 @@ public class ConversionManager {
             ConversionTask task,
             boolean overwrite,
             BiConsumer<ConversionTask, TaskUpdate> updateHandler,
-            Set<ConversionTask> startedTasks,
-            Set<ConversionTask> timedOutTasks
+            ScheduledExecutorService watchdog,
+            Set<ConversionTask> timedOutTasks,
+            Map<ConversionTask, Future<?>> taskFutures
     ) {
-        startedTasks.add(task);
-        updateHandler.accept(task, new TaskUpdate(TaskStatus.RUNNING, "正在转换"));
+        ScheduledFuture<?> timeoutFuture = watchdog.schedule(() -> {
+            timedOutTasks.add(task);
+            Future<?> future = taskFutures.get(task);
+            if (future != null) {
+                future.cancel(true);
+            }
+        }, timeout, timeoutUnit);
+        try {
+            updateHandler.accept(task, new TaskUpdate(TaskStatus.RUNNING, "正在转换"));
 
-        ConversionResult result = converterService.convert(task.getSourcePath(), task.getTargetPath(), overwrite);
-        if (timedOutTasks.contains(task)) {
-            return TaskStatus.FAILED;
+            ConversionResult result = converterService.convert(task.getSourcePath(), task.getTargetPath(), overwrite);
+            if (timedOutTasks.contains(task)) {
+                return TaskStatus.FAILED;
+            }
+            updateHandler.accept(task, new TaskUpdate(result.status(), result.message()));
+            return result.status();
+        } finally {
+            timeoutFuture.cancel(false);
+            Thread.interrupted();
         }
-        updateHandler.accept(task, new TaskUpdate(result.status(), result.message()));
-        return result.status();
     }
 
     public record TaskUpdate(TaskStatus status, String message) {

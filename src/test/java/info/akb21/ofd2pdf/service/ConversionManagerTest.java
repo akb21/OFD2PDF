@@ -153,6 +153,34 @@ class ConversionManagerTest {
     }
 
     @Test
+    void shouldNotCountQueueTimeTowardTaskTimeout() throws Exception {
+        AtomicInteger executions = new AtomicInteger();
+        ConversionManager manager = new ConversionManager((ofdPath, pdfPath, overwrite) -> {
+            executions.incrementAndGet();
+            try {
+                new CountDownLatch(1).await(250, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return new ConversionResult(ofdPath, pdfPath, TaskStatus.FAILED, "被中断", 0);
+            }
+            return new ConversionResult(ofdPath, pdfPath, TaskStatus.SUCCESS, "转换成功", 0);
+        }, 1, 600, TimeUnit.MILLISECONDS);
+
+        BatchSummary summary = manager.convertAll(
+            List.of(task("queued-1"), task("queued-2"), task("queued-3")),
+            task -> true,
+            (task, update) -> {
+                task.setStatus(update.status());
+                task.setMessage(update.message());
+            }
+        );
+
+        assertEquals(3, executions.get());
+        assertEquals(3, summary.success());
+        assertEquals(0, summary.failed());
+    }
+
+    @Test
     void shouldRenameDuplicateBatchTargets() throws IOException {
         ConversionManager manager = new ConversionManager((ofdPath, pdfPath, overwrite) ->
             new ConversionResult(ofdPath, pdfPath, TaskStatus.SUCCESS, "转换成功", 0),
