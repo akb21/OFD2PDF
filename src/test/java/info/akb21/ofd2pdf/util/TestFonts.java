@@ -15,6 +15,9 @@ final class TestFonts {
 
     static void install() throws Exception {
         EmbeddedFontInstaller.installTo(DIRECTORY);
+        try (var files = Files.list(DIRECTORY)) {
+            files.forEach(path -> path.toFile().deleteOnExit());
+        }
     }
 
     private static Path createDirectory() {
