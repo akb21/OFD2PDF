@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runner: ubuntu-24.04
+            java_arch: x64
+          - os: windows
+            runner: windows-2025
+            java_arch: x64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: microsoft
+          java-version: "25"
+          architecture: ${{ matrix.java_arch }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Ensure Gradle wrapper is executable
+        if: runner.os != 'Windows'
+        run: chmod +x ./gradlew
+
+      - name: Run tests on Windows
+        if: runner.os == 'Windows'
+        run: .\gradlew.bat --no-daemon test
+
+      - name: Run tests on Linux
+        if: runner.os == 'Linux'
+        run: ./gradlew --no-daemon test
+
+      - name: Build Linux app image
+        if: runner.os == 'Linux'
+        run: ./gradlew --no-daemon packageAppImage

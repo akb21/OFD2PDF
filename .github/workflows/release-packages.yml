@@ -23,7 +23,7 @@ jobs:
             package_glob: build/jpackage/package/*.exe
             java_arch: x64
             java_distribution: microsoft
-            build_command: .\gradlew.bat --no-daemon clean packageWindows packageNoRuntimeZip
+            build_command: .\gradlew.bat --no-daemon clean test packageWindows packageNoRuntimeZip
           - label: linux-x64
             runner: ubuntu-24.04
             task: packageDeb
@@ -31,7 +31,7 @@ jobs:
             package_glob: build/jpackage/package/*.deb
             java_arch: x64
             java_distribution: microsoft
-            build_command: ./gradlew --no-daemon clean packageDeb packageNoRuntimeZip
+            build_command: ./gradlew --no-daemon clean test packageDeb packageNoRuntimeZip
           - label: linux-arm64
             runner: ubuntu-24.04-arm
             task: packageDeb
@@ -39,7 +39,7 @@ jobs:
             package_glob: build/jpackage/package/*.deb
             java_arch: aarch64
             java_distribution: microsoft
-            build_command: ./gradlew --no-daemon clean packageDeb packageNoRuntimeZip
+            build_command: ./gradlew --no-daemon clean test packageDeb packageNoRuntimeZip
 
     steps:
       - name: Checkout
