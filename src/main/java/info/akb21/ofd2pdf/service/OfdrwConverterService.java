@@ -23,6 +23,32 @@ import org.slf4j.LoggerFactory;
 public class OfdrwConverterService implements OfdConverterService {
     private static final Logger log = LoggerFactory.getLogger(OfdrwConverterService.class);
 
+    private enum FailureReason {
+        CORRUPT_OFD("OFD 文件损坏或不是有效的 OFD 文件"),
+        ENCRYPTED("文件已加密，暂不支持转换"),
+        SOURCE_MISSING("源文件不存在或已被移动"),
+        ACCESS_DENIED("文件无访问权限"),
+        TARGET_EXISTS("目标文件已存在"),
+        TARGET_NOT_WRITABLE("目标文件不可写"),
+        IO_ERROR("文件读写失败"),
+        UNKNOWN("转换失败");
+
+        private final String message;
+
+        FailureReason(String message) {
+            this.message = message;
+        }
+    }
+
+    private static final class ConversionException extends IOException {
+        private final FailureReason reason;
+
+        private ConversionException(FailureReason reason) {
+            super(reason.message);
+            this.reason = reason;
+        }
+    }
+
     @Override
     public ConversionResult convert(Path ofdPath, Path pdfPath, boolean overwrite) {
         long start = System.currentTimeMillis();
@@ -98,10 +124,10 @@ public class OfdrwConverterService implements OfdConverterService {
         }
         if (Files.exists(pdfPath)) {
             if (!overwrite) {
-                throw new IllegalStateException("目标文件已存在");
+                throw new ConversionException(FailureReason.TARGET_EXISTS);
             }
             if (!Files.isWritable(pdfPath)) {
-                throw new IllegalStateException("目标文件不可写");
+                throw new ConversionException(FailureReason.TARGET_NOT_WRITABLE);
             }
         }
     }
@@ -109,17 +135,27 @@ public class OfdrwConverterService implements OfdConverterService {
     private String mapErrorMessage(Exception ex) {
         Throwable current = ex;
         while (current != null) {
+            if (current instanceof ConversionException conversionException) {
+                return conversionException.reason.message;
+            }
             if (current instanceof ZipException) {
-                return "OFD 文件损坏或不是有效的 OFD 文件";
+                return FailureReason.CORRUPT_OFD.message;
             }
             if (current instanceof NoSuchFileException) {
-                return "源文件不存在或已被移动";
+                return FailureReason.SOURCE_MISSING.message;
             }
             if (current instanceof AccessDeniedException) {
-                return "文件无访问权限";
+                return FailureReason.ACCESS_DENIED.message;
             }
             if (isEncryptionException(current)) {
-                return "文件已加密，暂不支持转换";
+                return FailureReason.ENCRYPTED.message;
+            }
+            String message = current.getMessage();
+            if (message != null) {
+                String lowerMessage = message.toLowerCase(Locale.ROOT);
+                if (message.contains("文档结构解析异常") || lowerMessage.contains("invalid zip")) {
+                    return FailureReason.CORRUPT_OFD.message;
+                }
             }
             current = current.getCause();
         }
@@ -128,31 +164,21 @@ public class OfdrwConverterService implements OfdConverterService {
         if ("转换已取消（超时）".equals(exactMessage)) {
             return exactMessage;
         }
-        if ("目标文件已存在".equals(exactMessage) || "目标文件不可写".equals(exactMessage)) {
-            return exactMessage;
-        }
 
         if (ex instanceof FileAlreadyExistsException) {
-            return "目标文件已存在";
-        }
-        if (exactMessage != null && (
-            exactMessage.contains("文档结构解析异常")
-            || exactMessage.toLowerCase().contains("invalid zip")
-            || exactMessage.toLowerCase().contains("zip")
-        )) {
-            return "OFD 文件损坏或不是有效的 OFD 文件";
+            return FailureReason.TARGET_EXISTS.message;
         }
 
         if (ex instanceof IOException) {
             String reason = briefReason(ex);
-            return "文件读写失败：" + reason;
+            return FailureReason.IO_ERROR.message + "：" + reason;
         }
 
         String reason = briefReason(ex);
         if (reason.isBlank()) {
-            return "转换失败";
+            return FailureReason.UNKNOWN.message;
         }
-        return "转换失败：" + reason;
+        return FailureReason.UNKNOWN.message + "：" + reason;
     }
 
     private void throwIfInterrupted() throws InterruptedException {
@@ -184,9 +210,9 @@ public class OfdrwConverterService implements OfdConverterService {
     }
 
     private boolean isEncryptionException(Throwable ex) {
-        String name = ex.getClass().getSimpleName().toLowerCase();
+        String name = ex.getClass().getSimpleName().toLowerCase(Locale.ROOT);
         String message = ex.getMessage();
-        String text = ((message == null ? "" : message) + " " + name).toLowerCase();
+        String text = ((message == null ? "" : message) + " " + name).toLowerCase(Locale.ROOT);
         return text.contains("encrypt")
             || text.contains("encrypted")
             || text.contains("加密")

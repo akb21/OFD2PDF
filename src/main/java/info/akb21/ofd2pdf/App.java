@@ -42,9 +42,10 @@ public class App extends Application {
 
         Scene scene = new Scene(mainView.getRoot(), 980, 640);
         stage.setTitle("OFD 转 PDF");
-        InputStream iconStream = App.class.getResourceAsStream("/icons/app.png");
-        if (iconStream != null) {
-            stage.getIcons().add(new Image(iconStream));
+        try (InputStream iconStream = App.class.getResourceAsStream("/icons/app.png")) {
+            if (iconStream != null) {
+                stage.getIcons().add(new Image(iconStream));
+            }
         }
         stage.setMinWidth(900);
         stage.setMinHeight(560);

@@ -31,6 +31,8 @@
 - 运行：`./gradlew run`（Windows: `gradlew.bat run`）
 - 测试：`./gradlew test`
 - 打包：`./gradlew packageWindows` / `./gradlew packageDeb`
+- 可用 `-PpackageDate=yyyyMMdd` 固定打包日期以复现产物文件名。
+- launcher 默认最大堆内存为 1 GiB，可用 `-PlauncherMaxHeap=768m` 调整。
 - 许可：本项目 Apache-2.0｜上游 ofdrw MIT
 
 ## 许可证
