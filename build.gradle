@@ -26,6 +26,10 @@ if (!(packageDate ==~ /\d{8}/)) {
     throw new GradleException('packageDate must use yyyyMMdd format')
 }
 java.time.LocalDate.parse(packageDate, java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+def launcherMaxHeap = providers.gradleProperty('launcherMaxHeap').getOrElse('1g')
+if (!(launcherMaxHeap ==~ /[1-9]\d*[kKmMgGtT]?/)) {
+    throw new GradleException('launcherMaxHeap must be a positive JVM heap size such as 1g or 768m')
+}
 def packagePlatform = isWindows ? 'windows'
         : isLinux ? 'linux'
         : 'unknown'
@@ -342,6 +346,7 @@ def linuxAppImageArgs = { File destDir, String runtimeModules ->
             '--main-jar', mainJarName,
             '--main-class', application.mainClass.get(),
             '--java-options', '-Dfile.encoding=UTF-8',
+            '--java-options', "-Xmx${launcherMaxHeap}",
             '--add-modules', runtimeModules,
             '--jlink-options', jpackageJlinkOptions
     ]
@@ -509,6 +514,7 @@ tasks.register('packageWindows') {
                 '--main-jar', mainJarName,
                 '--main-class', application.mainClass.get(),
                 '--java-options', '-Dfile.encoding=UTF-8',
+                '--java-options', "-Xmx${launcherMaxHeap}",
                 '--resource-dir', windowsResourceDir.get().asFile.absolutePath,
                 '--win-dir-chooser',
                 '--win-shortcut',
