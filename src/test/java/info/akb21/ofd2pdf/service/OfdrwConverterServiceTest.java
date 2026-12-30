@@ -10,6 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.ofdrw.layout.OFDDoc;
+import org.ofdrw.layout.element.Paragraph;
 
 class OfdrwConverterServiceTest {
     private final OfdrwConverterService service = new OfdrwConverterService();
@@ -69,6 +71,29 @@ class OfdrwConverterServiceTest {
 
         assertEquals("源文件不存在或已被移动", missingResult.message());
         assertEquals("OFD 文件损坏或不是有效的 OFD 文件", corruptResult.message());
+    }
+
+    @Test
+    void shouldNotPublishOutputWhenThreadIsAlreadyInterrupted() throws Exception {
+        Path directory = Files.createTempDirectory("ofd2pdf-interrupted");
+        Path source = directory.resolve("source.ofd");
+        Path target = directory.resolve("target.pdf");
+        try (OFDDoc document = new OFDDoc(source)) {
+            document.add(new Paragraph("中断转换"));
+        }
+
+        Thread.currentThread().interrupt();
+        ConversionResult result;
+        try {
+            result = service.convert(source, target, true);
+        } finally {
+            Thread.interrupted();
+        }
+
+        assertEquals(TaskStatus.FAILED, result.status());
+        assertEquals("转换已取消（超时）", result.message());
+        assertFalse(Files.exists(target));
+        assertFalse(hasTempFiles(directory));
     }
 
     private boolean hasTempFiles(Path directory) throws Exception {

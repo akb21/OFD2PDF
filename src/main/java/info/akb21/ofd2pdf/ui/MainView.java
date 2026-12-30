@@ -8,6 +8,7 @@ import java.util.List;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Parent;
+import javafx.scene.Cursor;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Hyperlink;
@@ -123,6 +124,10 @@ public class MainView {
         startConversionButton.setDisable(running);
     }
 
+    public void setScanning(boolean scanning) {
+        root.setCursor(scanning ? Cursor.WAIT : Cursor.DEFAULT);
+    }
+
     private TableView<ConversionTask> createTaskTable(MainController controller) {
         TableView<ConversionTask> table = new TableView<>(controller.getTasks());
 
@@ -218,16 +223,20 @@ public class MainView {
         );
 
         dropZone.setOnDragOver(event -> {
-            if (event.getDragboard().hasFiles()) {
+            if (!controller.isRunning() && event.getDragboard().hasFiles()) {
                 event.acceptTransferModes(javafx.scene.input.TransferMode.COPY);
             }
             event.consume();
         });
 
         dropZone.setOnDragDropped(event -> {
-            List<Path> paths = event.getDragboard().getFiles().stream().map(java.io.File::toPath).toList();
-            controller.addInputPaths(paths);
-            event.setDropCompleted(true);
+            if (!controller.isRunning() && event.getDragboard().hasFiles()) {
+                List<Path> paths = event.getDragboard().getFiles().stream().map(java.io.File::toPath).toList();
+                controller.addInputPaths(paths);
+                event.setDropCompleted(true);
+            } else {
+                event.setDropCompleted(false);
+            }
             event.consume();
         });
 

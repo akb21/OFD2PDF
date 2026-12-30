@@ -17,12 +17,17 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Alert;
+import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
@@ -31,8 +36,12 @@ import javafx.scene.layout.VBox;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class MainController {
+    private static final Logger log = LoggerFactory.getLogger(MainController.class);
+    private static final AtomicInteger WORKER_SEQUENCE = new AtomicInteger();
 
     private record NamedLink(String name, String url) {}
 
@@ -58,12 +67,24 @@ public class MainController {
     private final ObservableList<ConversionTask> tasks =
         FXCollections.observableArrayList();
     private final ExecutorService executor =
-        Executors.newSingleThreadExecutor();
+        Executors.newSingleThreadExecutor(daemonThreadFactory());
+    private final ExecutorService scanExecutor =
+        Executors.newSingleThreadExecutor(daemonThreadFactory());
     private volatile boolean running;
+    private volatile boolean scanInProgress;
+    private boolean overwriteAll;
     private boolean recursiveScan;
     private Path customOutputDirectory;
     private final String appVersion;
     private MainView view;
+
+    private static ThreadFactory daemonThreadFactory() {
+        return runnable -> {
+            Thread thread = new Thread(runnable, "ofd2pdf-worker-" + WORKER_SEQUENCE.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        };
+    }
 
     public MainController(
         Stage stage,
@@ -150,40 +171,39 @@ public class MainController {
     }
 
     public void addInputPaths(Collection<Path> paths) {
+        if (running || scanInProgress) {
+            return;
+        }
         Set<Path> uniqueInputs = FileUtils.uniquePaths(paths);
         if (uniqueInputs.isEmpty()) {
             return;
         }
-
-        List<Path> ofdFiles = FileUtils.collectOfdFiles(
-            uniqueInputs,
-            recursiveScan
-        );
-        if (ofdFiles.isEmpty()) {
-            showInfo(
-                "未找到 OFD 文件",
-                recursiveScan
-                    ? "所选路径中未找到任何 .ofd 文件。"
-                    : "所选路径的当前目录中未找到任何 .ofd 文件。"
-            );
-            return;
+        scanInProgress = true;
+        if (view != null) {
+            view.setScanning(true);
         }
-
-        for (Path path : uniqueInputs) {
-            if (Files.isDirectory(path)) {
-                rememberInputDirectory(path);
-                break;
+        boolean recursive = recursiveScan;
+        scanExecutor.submit(() -> {
+            try {
+                FileUtils.ScanResult result = FileUtils.collectOfdFiles(uniqueInputs, recursive);
+                Platform.runLater(() -> completeInputScan(uniqueInputs, result));
+            } catch (RuntimeException ex) {
+                log.error("扫描 OFD 文件失败", ex);
+                Platform.runLater(() -> {
+                    scanInProgress = false;
+                    if (view != null) {
+                        view.setScanning(false);
+                    }
+                    showError("扫描失败", ex.getMessage());
+                });
             }
-            Path parent = path.getParent();
-            if (parent != null) {
-                rememberInputDirectory(parent);
-                break;
-            }
-        }
-        addInputFiles(ofdFiles);
+        });
     }
 
     public void addInputFiles(Collection<Path> paths) {
+        if (running || scanInProgress) {
+            return;
+        }
         Set<Path> unique = FileUtils.uniquePaths(paths);
         int duplicates = 0;
 
@@ -214,27 +234,27 @@ public class MainController {
             return;
         }
 
+        overwriteAll = false;
         running = true;
         updateControls();
 
-        executor.submit(() -> {
-            BatchSummary summary = conversionManager.convertAll(
-                List.copyOf(tasks),
-                this::confirmOverwriteOnFxThread,
-                (task, update) ->
-                    runOnFxThreadAndWait(() -> {
-                        task.setStatus(update.status());
-                        task.setMessage(update.message());
-                        view.refreshTaskTable();
-                        refreshSummary();
-                    })
-            );
-
-            Platform.runLater(() -> {
-                running = false;
-                updateControls();
-                refreshSummary();
-                showInfo(
+        executor.submit(() ->
+            runBatch(
+                () -> conversionManager.convertAll(
+                    List.copyOf(tasks),
+                    this::confirmOverwriteOnFxThread,
+                    (task, update) ->
+                        runOnFxThreadAndWait(() -> {
+                            if (update.newTargetPath() != null) {
+                                task.setTargetPath(update.newTargetPath());
+                            }
+                            task.setStatus(update.status());
+                            task.setMessage(update.message());
+                            view.refreshTaskTable();
+                            refreshSummary();
+                        })
+                ),
+                summary -> Platform.runLater(() -> showInfo(
                     "转换完成",
                     "总数: " +
                         summary.total() +
@@ -244,9 +264,36 @@ public class MainController {
                         summary.failed() +
                         "\n跳过: " +
                         summary.skipped()
-                );
-            });
-        });
+                )),
+                error -> {
+                    log.error("批量转换异常", error);
+                    Platform.runLater(() ->
+                        showError("转换失败", error.getMessage())
+                    );
+                },
+                () -> Platform.runLater(() -> {
+                    running = false;
+                    updateControls();
+                    refreshSummary();
+                })
+            )
+        );
+    }
+
+    static void runBatch(
+        Supplier<BatchSummary> conversion,
+        Consumer<BatchSummary> onSuccess,
+        Consumer<Throwable> onFailure,
+        Runnable onFinally
+    ) {
+        try {
+            BatchSummary summary = conversion.get();
+            onSuccess.accept(summary);
+        } catch (Throwable error) {
+            onFailure.accept(error);
+        } finally {
+            onFinally.run();
+        }
     }
 
     public void openOutputDirectory() {
@@ -331,6 +378,45 @@ public class MainController {
 
     public void shutdown() {
         executor.shutdownNow();
+        scanExecutor.shutdownNow();
+    }
+
+    private void completeInputScan(Set<Path> inputs, FileUtils.ScanResult result) {
+        scanInProgress = false;
+        if (view != null) {
+            view.setScanning(false);
+        }
+        if (!result.warnings().isEmpty()) {
+            List<String> warnings = result.warnings().stream().limit(20).toList();
+            String content = String.join("\n", warnings);
+            if (result.warnings().size() > warnings.size()) {
+                content += "\n其余 " + (result.warnings().size() - warnings.size()) + " 个问题已省略。";
+            }
+            showError("扫描时遇到问题", content);
+        }
+        if (result.files().isEmpty()) {
+            if (result.warnings().isEmpty()) {
+                showInfo(
+                    "未找到 OFD 文件",
+                    recursiveScan
+                        ? "所选路径中未找到任何 .ofd 文件。"
+                        : "所选路径的当前目录中未找到任何 .ofd 文件。"
+                );
+            }
+            return;
+        }
+        for (Path path : inputs) {
+            if (Files.isDirectory(path)) {
+                rememberInputDirectory(path);
+                break;
+            }
+            Path parent = path.getParent();
+            if (parent != null) {
+                rememberInputDirectory(parent);
+                break;
+            }
+        }
+        addInputFiles(result.files());
     }
 
     private boolean containsTask(Path sourcePath) {
@@ -347,6 +433,9 @@ public class MainController {
     }
 
     private boolean confirmOverwriteOnFxThread(ConversionTask task) {
+        if (overwriteAll) {
+            return true;
+        }
         final boolean[] result = new boolean[1];
         CountDownLatch latch = new CountDownLatch(1);
 
@@ -357,10 +446,17 @@ public class MainController {
             alert.setContentText(
                 task.getTargetPath().toAbsolutePath().toString()
             );
-            result[0] = alert
+            ButtonType overwrite = new ButtonType("覆盖", ButtonBar.ButtonData.YES);
+            ButtonType cancel = new ButtonType("取消", ButtonBar.ButtonData.CANCEL_CLOSE);
+            ButtonType overwriteAllButton = new ButtonType("全部覆盖", ButtonBar.ButtonData.YES);
+            alert.getButtonTypes().setAll(overwrite, cancel, overwriteAllButton);
+            ButtonType selected = alert
                 .showAndWait()
-                .filter(ButtonType.OK::equals)
-                .isPresent();
+                .orElse(cancel);
+            if (selected == overwriteAllButton) {
+                overwriteAll = true;
+            }
+            result[0] = selected == overwrite || selected == overwriteAllButton;
             latch.countDown();
         });
 

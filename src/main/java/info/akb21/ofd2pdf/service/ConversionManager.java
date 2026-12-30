@@ -18,8 +18,12 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,6 +33,7 @@ public class ConversionManager {
     private final int parallelism;
     private final long timeout;
     private final TimeUnit timeoutUnit;
+    private static final AtomicInteger THREAD_SEQUENCE = new AtomicInteger();
 
     public ConversionManager(OfdConverterService converterService) {
         this(converterService, Math.max(1, Runtime.getRuntime().availableProcessors()));
@@ -64,19 +69,20 @@ public class ConversionManager {
         List<PreparedTask> executableTasks = new ArrayList<>();
         int skipped = 0;
 
-        resolveBatchTargetConflicts(tasks, updateHandler);
+        Map<ConversionTask, Path> resolvedTargets = resolveBatchTargetConflicts(tasks, updateHandler);
 
         for (ConversionTask task : tasks) {
-            if (Files.exists(task.getTargetPath())) {
+            Path targetPath = resolvedTargets.get(task);
+            if (Files.exists(targetPath)) {
                 boolean overwrite = overwriteDecider.apply(task);
                 if (!overwrite) {
                     updateHandler.accept(task, new TaskUpdate(TaskStatus.SKIPPED, "目标文件已存在，已跳过"));
                     skipped++;
                     continue;
                 }
-                executableTasks.add(new PreparedTask(task, true));
+                executableTasks.add(new PreparedTask(task, targetPath, true));
             } else {
-                executableTasks.add(new PreparedTask(task, false));
+                executableTasks.add(new PreparedTask(task, targetPath, false));
             }
         }
 
@@ -90,10 +96,11 @@ public class ConversionManager {
         );
     }
 
-    private void resolveBatchTargetConflicts(
+    private Map<ConversionTask, Path> resolveBatchTargetConflicts(
             List<ConversionTask> tasks,
             BiConsumer<ConversionTask, TaskUpdate> updateHandler
     ) {
+        Map<ConversionTask, Path> resolvedTargets = new HashMap<>();
         Set<String> reserved = new HashSet<>();
         for (ConversionTask task : tasks) {
             String key = normalizedTargetKey(task.getTargetPath());
@@ -106,25 +113,25 @@ public class ConversionManager {
             int occurrence = seen.getOrDefault(key, 0) + 1;
             seen.put(key, occurrence);
             if (occurrence == 1) {
+                resolvedTargets.put(task, task.getTargetPath());
                 continue;
             }
 
-            Path current = task.getTargetPath();
-            Path renamed = uniqueSuffixPath(current, reserved, seen, occurrence);
+            Path current = resolvedTargets.getOrDefault(task, task.getTargetPath());
+            Path renamed = uniqueSuffixPath(current, reserved, occurrence);
             reserved.add(normalizedTargetKey(renamed));
-            task.setTargetPath(renamed);
+            resolvedTargets.put(task, renamed);
             updateHandler.accept(
                 task,
-                new TaskUpdate(TaskStatus.PENDING, "输出重名，已改为 " + renamed.getFileName())
+                new TaskUpdate(TaskStatus.PENDING, "输出重名，已改为 " + renamed.getFileName(), renamed)
             );
-            task.setMessage("输出重名，已改为 " + renamed.getFileName());
         }
+        return resolvedTargets;
     }
 
     private Path uniqueSuffixPath(
             Path original,
             Set<String> reserved,
-            Map<String, Integer> seen,
             int occurrence
     ) {
         String fileName = original.getFileName().toString();
@@ -137,7 +144,7 @@ public class ConversionManager {
             String candidateName = base + "_" + suffix + extension;
             Path candidate = original.resolveSibling(candidateName);
             String candidateKey = normalizedTargetKey(candidate);
-            if (!reserved.contains(candidateKey)) {
+            if (!reserved.contains(candidateKey) && Files.notExists(candidate)) {
                 return candidate;
             }
             suffix++;
@@ -157,6 +164,10 @@ public class ConversionManager {
      * Handler is called by worker threads.
      * The handler must be thread-safe; JavaFX consumers must wrap UI updates in Platform.runLater().
      */
+    /**
+     * Runs each timeout from the moment its worker starts. Some exporters may ignore interruption and
+     * remain active until they finish naturally; the converter checks interruption before publishing output.
+     */
     private BatchSummary executePreparedTasks(
             List<PreparedTask> preparedTasks,
             BiConsumer<ConversionTask, TaskUpdate> updateHandler
@@ -166,29 +177,31 @@ public class ConversionManager {
         }
 
         ExecutorService executor = Executors.newFixedThreadPool(
-            Math.min(parallelism, preparedTasks.size())
+            Math.min(parallelism, preparedTasks.size()),
+            daemonThreadFactory("ofd2pdf-worker")
         );
-        ScheduledExecutorService watchdog = Executors.newScheduledThreadPool(1);
+        ScheduledExecutorService watchdog = Executors.newScheduledThreadPool(
+            1,
+            daemonThreadFactory("ofd2pdf-watchdog")
+        );
         try {
-            Set<ConversionTask> startedTasks = ConcurrentHashMap.newKeySet();
-            Set<ConversionTask> canceledBeforeStart = ConcurrentHashMap.newKeySet();
             Set<ConversionTask> timedOutTasks = ConcurrentHashMap.newKeySet();
+            Map<ConversionTask, Future<?>> taskFutures = new ConcurrentHashMap<>();
             List<Future<TaskStatus>> futures = new ArrayList<>();
             for (PreparedTask task : preparedTasks) {
-                Future<TaskStatus> future = executor.submit(() ->
-                    runTask(task.task(), task.overwrite(), updateHandler, startedTasks, timedOutTasks)
+                FutureTask<TaskStatus> future = new FutureTask<>(
+                    () -> runTask(
+                        task.task(),
+                        task.targetPath(),
+                        task.overwrite(),
+                        updateHandler,
+                        watchdog,
+                        timedOutTasks,
+                        taskFutures
+                    )
                 );
-                final Future<TaskStatus> trackedFuture = future;
-                watchdog.schedule(
-                    () -> {
-                        if (!startedTasks.contains(task.task())) {
-                            canceledBeforeStart.add(task.task());
-                        }
-                        trackedFuture.cancel(true);
-                    },
-                    timeout,
-                    timeoutUnit
-                );
+                taskFutures.put(task.task(), future);
+                executor.execute(future);
                 futures.add(future);
             }
             int success = 0;
@@ -202,8 +215,6 @@ public class ConversionManager {
                     future,
                     task,
                     updateHandler,
-                    startedTasks,
-                    canceledBeforeStart,
                     timedOutTasks
                 );
                 if (status == TaskStatus.SUCCESS) {
@@ -233,8 +244,6 @@ public class ConversionManager {
             Future<TaskStatus> future,
             ConversionTask task,
             BiConsumer<ConversionTask, TaskUpdate> updateHandler,
-            Set<ConversionTask> startedTasks,
-            Set<ConversionTask> canceledBeforeStart,
             Set<ConversionTask> timedOutTasks
     ) {
         try {
@@ -248,42 +257,60 @@ public class ConversionManager {
             if (cause != null && cause.getMessage() != null && !cause.getMessage().isBlank()) {
                 message = "转换执行失败：" + cause.getMessage();
             }
-            task.setStatus(TaskStatus.FAILED);
-            task.setMessage(message);
             updateHandler.accept(task, new TaskUpdate(TaskStatus.FAILED, message));
             return TaskStatus.FAILED;
         } catch (CancellationException ex) {
-            boolean started = startedTasks.contains(task) && !canceledBeforeStart.contains(task);
-            String message = started ? "转换超时" : "批次超时未执行";
             timedOutTasks.add(task);
-            task.setStatus(TaskStatus.FAILED);
-            task.setMessage(message);
-            updateHandler.accept(task, new TaskUpdate(TaskStatus.FAILED, message));
+            updateHandler.accept(task, new TaskUpdate(TaskStatus.FAILED, "转换超时"));
             return TaskStatus.FAILED;
         }
     }
 
     private TaskStatus runTask(
             ConversionTask task,
+            Path targetPath,
             boolean overwrite,
             BiConsumer<ConversionTask, TaskUpdate> updateHandler,
-            Set<ConversionTask> startedTasks,
-            Set<ConversionTask> timedOutTasks
+            ScheduledExecutorService watchdog,
+            Set<ConversionTask> timedOutTasks,
+            Map<ConversionTask, Future<?>> taskFutures
     ) {
-        startedTasks.add(task);
-        updateHandler.accept(task, new TaskUpdate(TaskStatus.RUNNING, "正在转换"));
+        ScheduledFuture<?> timeoutFuture = watchdog.schedule(() -> {
+            timedOutTasks.add(task);
+            Future<?> future = taskFutures.get(task);
+            if (future != null) {
+                future.cancel(true);
+            }
+        }, timeout, timeoutUnit);
+        try {
+            updateHandler.accept(task, new TaskUpdate(TaskStatus.RUNNING, "正在转换"));
 
-        ConversionResult result = converterService.convert(task.getSourcePath(), task.getTargetPath(), overwrite);
-        if (timedOutTasks.contains(task)) {
-            return TaskStatus.FAILED;
+            ConversionResult result = converterService.convert(task.getSourcePath(), targetPath, overwrite);
+            if (timedOutTasks.contains(task)) {
+                return TaskStatus.FAILED;
+            }
+            updateHandler.accept(task, new TaskUpdate(result.status(), result.message()));
+            return result.status();
+        } finally {
+            timeoutFuture.cancel(false);
+            Thread.interrupted();
         }
-        updateHandler.accept(task, new TaskUpdate(result.status(), result.message()));
-        return result.status();
     }
 
-    public record TaskUpdate(TaskStatus status, String message) {
+    public record TaskUpdate(TaskStatus status, String message, Path newTargetPath) {
+        public TaskUpdate(TaskStatus status, String message) {
+            this(status, message, null);
+        }
     }
 
-    private record PreparedTask(ConversionTask task, boolean overwrite) {
+    private record PreparedTask(ConversionTask task, Path targetPath, boolean overwrite) {
+    }
+
+    private static ThreadFactory daemonThreadFactory(String prefix) {
+        return runnable -> {
+            Thread thread = new Thread(runnable, prefix + "-" + THREAD_SEQUENCE.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        };
     }
 }

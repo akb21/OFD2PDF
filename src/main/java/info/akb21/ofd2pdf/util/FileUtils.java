@@ -1,13 +1,17 @@
 package info.akb21.ofd2pdf.util;
 
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
-import java.util.stream.Stream;
 
 public final class FileUtils {
     private FileUtils() {
@@ -17,7 +21,7 @@ public final class FileUtils {
         if (path == null || !Files.isRegularFile(path)) {
             return false;
         }
-        return path.getFileName().toString().toLowerCase().endsWith(".ofd");
+        return path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".ofd");
     }
 
     public static Set<Path> uniquePaths(Collection<Path> input) {
@@ -30,28 +34,54 @@ public final class FileUtils {
         return unique;
     }
 
-    public static List<Path> collectOfdFiles(Collection<Path> input, boolean recursive) {
-        List<Path> results = new ArrayList<>();
+    public static ScanResult collectOfdFiles(Collection<Path> input, boolean recursive) {
+        List<Path> files = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
         for (Path path : uniquePaths(input)) {
             if (Files.isDirectory(path)) {
-                results.addAll(scanDirectory(path, recursive));
+                scanDirectory(path, recursive, files, warnings);
             } else if (isOfdFile(path)) {
-                results.add(path);
+                files.add(path);
             }
         }
-        return results;
+        files.sort(Path::compareTo);
+        return new ScanResult(files, warnings);
     }
 
-    private static List<Path> scanDirectory(Path directory, boolean recursive) {
+    private static void scanDirectory(
+            Path directory,
+            boolean recursive,
+            List<Path> files,
+            List<String> warnings
+    ) {
         int maxDepth = recursive ? Integer.MAX_VALUE : 1;
-        try (Stream<Path> stream = Files.walk(directory, maxDepth)) {
-            return stream
-                    .filter(FileUtils::isOfdFile)
-                    .map(path -> path.toAbsolutePath().normalize())
-                    .sorted()
-                    .toList();
-        } catch (Exception ex) {
-            return List.of();
+        try {
+            Files.walkFileTree(directory, java.util.EnumSet.noneOf(java.nio.file.FileVisitOption.class), maxDepth,
+                    new SimpleFileVisitor<>() {
+                        @Override
+                        public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                            if (attributes.isRegularFile()
+                                    && file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".ofd")) {
+                                files.add(file.toAbsolutePath().normalize());
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+
+                        @Override
+                        public FileVisitResult visitFileFailed(Path file, IOException error) {
+                            warnings.add(file + ": " + error.getMessage());
+                            return FileVisitResult.CONTINUE;
+                        }
+                    });
+        } catch (IOException | SecurityException error) {
+            warnings.add(directory + ": " + error.getMessage());
+        }
+    }
+
+    public record ScanResult(List<Path> files, List<String> warnings) {
+        public ScanResult {
+            files = List.copyOf(files);
+            warnings = List.copyOf(warnings);
         }
     }
 }

@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
 import org.junit.jupiter.api.Test;
 
@@ -82,8 +83,7 @@ class ConversionManagerTest {
             List.of(existingTargetTask),
             task -> false,
             (task, update) -> {
-                task.setStatus(update.status());
-                task.setMessage(update.message());
+                applyUpdate(task, update);
                 updateCount.incrementAndGet();
             }
         );
@@ -110,8 +110,7 @@ class ConversionManagerTest {
             List.of(successTask, failedTask),
             task -> true,
             (task, update) -> {
-                task.setStatus(update.status());
-                task.setMessage(update.message());
+                applyUpdate(task, update);
             }
         );
 
@@ -140,7 +139,10 @@ class ConversionManagerTest {
         BatchSummary summary = manager.convertAll(
             List.of(first, second),
             task -> true,
-            (task, update) -> messages.add(update.message())
+            (task, update) -> {
+                applyUpdate(task, update);
+                messages.add(update.message());
+            }
         );
 
         assertEquals(2, summary.total());
@@ -150,6 +152,47 @@ class ConversionManagerTest {
         assertEquals(TaskStatus.FAILED, first.getTaskStatus());
         assertEquals(TaskStatus.FAILED, second.getTaskStatus());
         assertTrue(messages.stream().anyMatch(message -> message.equals("转换超时")), "messages=" + messages);
+    }
+
+    @Test
+    void shouldNotCountQueueTimeTowardTaskTimeout() throws Exception {
+        AtomicInteger executions = new AtomicInteger();
+        ConversionManager manager = new ConversionManager((ofdPath, pdfPath, overwrite) -> {
+            executions.incrementAndGet();
+            try {
+                new CountDownLatch(1).await(250, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return new ConversionResult(ofdPath, pdfPath, TaskStatus.FAILED, "被中断", 0);
+            }
+            return new ConversionResult(ofdPath, pdfPath, TaskStatus.SUCCESS, "转换成功", 0);
+        }, 1, 600, TimeUnit.MILLISECONDS);
+
+        BatchSummary summary = manager.convertAll(
+            List.of(task("queued-1"), task("queued-2"), task("queued-3")),
+            task -> true,
+            (task, update) -> {
+                applyUpdate(task, update);
+            }
+        );
+
+        assertEquals(3, executions.get());
+        assertEquals(3, summary.success());
+        assertEquals(0, summary.failed());
+    }
+
+    @Test
+    void shouldRunConversionOnNamedDaemonThread() {
+        AtomicBoolean daemonWorker = new AtomicBoolean();
+        ConversionManager manager = new ConversionManager((ofdPath, pdfPath, overwrite) -> {
+            Thread thread = Thread.currentThread();
+            daemonWorker.set(thread.isDaemon() && thread.getName().startsWith("ofd2pdf-worker-"));
+            return new ConversionResult(ofdPath, pdfPath, TaskStatus.SUCCESS, "转换成功", 0);
+        }, 1);
+
+        manager.convertAll(List.of(task("daemon-worker")), task -> true, (task, update) -> {});
+
+        assertTrue(daemonWorker.get());
     }
 
     @Test
@@ -167,8 +210,7 @@ class ConversionManagerTest {
             List.of(first, second),
             task -> true,
             (task, update) -> {
-                task.setStatus(update.status());
-                task.setMessage(update.message());
+                applyUpdate(task, update);
                 messages.add(update.message());
             }
         );
@@ -177,6 +219,33 @@ class ConversionManagerTest {
         assertEquals(directory.resolve("发票_2.pdf").toAbsolutePath().normalize(), second.getTargetPath().toAbsolutePath().normalize());
         assertEquals(2, summary.success());
         assertTrue(messages.stream().anyMatch(message -> message.contains("已改为 发票_2.pdf")));
+    }
+
+    @Test
+    void shouldSkipDiskTargetsWhenRenamingDuplicateBatchTargets() throws IOException {
+        ConversionManager manager = new ConversionManager((ofdPath, pdfPath, overwrite) -> {
+            try {
+                Files.writeString(pdfPath, "converted");
+            } catch (IOException ex) {
+                throw new RuntimeException(ex);
+            }
+            return new ConversionResult(ofdPath, pdfPath, TaskStatus.SUCCESS, "转换成功", 0);
+        }, 1);
+        Path directory = Files.createTempDirectory("ofd2pdf-disk-conflict");
+        Path occupied = directory.resolve("发票_2.pdf");
+        Files.writeString(occupied, "keep");
+        ConversionTask first = new ConversionTask(directory.resolve("A/发票.ofd"), directory.resolve("发票.pdf"));
+        ConversionTask second = new ConversionTask(directory.resolve("B/发票.ofd"), directory.resolve("发票.pdf"));
+
+        BatchSummary summary = manager.convertAll(
+            List.of(first, second),
+            task -> true,
+            (task, update) -> applyUpdate(task, update)
+        );
+
+        assertEquals(directory.resolve("发票_3.pdf"), second.getTargetPath());
+        assertEquals("keep", Files.readString(occupied));
+        assertEquals(2, summary.success());
     }
 
     private static ConversionTask task(String name) {
@@ -192,5 +261,13 @@ class ConversionManagerTest {
             Files.createFile(directory.resolve(name + ".ofd")),
             directory.resolve(name + ".pdf")
         );
+    }
+
+    private static void applyUpdate(ConversionTask task, ConversionManager.TaskUpdate update) {
+        if (update.newTargetPath() != null) {
+            task.setTargetPath(update.newTargetPath());
+        }
+        task.setStatus(update.status());
+        task.setMessage(update.message());
     }
 }
