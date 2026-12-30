@@ -14,11 +14,19 @@ import javafx.scene.image.Image;
 import javafx.application.Application;
 import javafx.scene.Scene;
 import javafx.stage.Stage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class App extends Application {
+    private static final Logger log = LoggerFactory.getLogger(App.class);
+
     @Override
     public void start(Stage stage) throws IOException {
-        EmbeddedFontInstaller.install();
+        try {
+            EmbeddedFontInstaller.install();
+        } catch (Exception ex) {
+            log.warn("内置字体初始化失败，应用将继续启动：{}", ex.getMessage(), ex);
+        }
 
         OutputPathResolver outputPathResolver = new OutputPathResolver();
         ConversionManager conversionManager = new ConversionManager(new OfdrwConverterService());

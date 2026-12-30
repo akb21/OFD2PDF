@@ -2,6 +2,7 @@ package info.akb21.ofd2pdf.service;
 
 import info.akb21.ofd2pdf.model.ConversionResult;
 import info.akb21.ofd2pdf.model.TaskStatus;
+import info.akb21.ofd2pdf.util.EmbeddedFontInstaller;
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
@@ -10,7 +11,10 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Locale;
 import java.util.zip.ZipException;
+import org.ofdrw.core.text.font.CT_Font;
+import org.ofdrw.reader.OFDReader;
 import org.ofdrw.converter.export.OFDExporter;
 import org.ofdrw.converter.export.PDFExporter;
 import org.slf4j.Logger;
@@ -37,8 +41,11 @@ public class OfdrwConverterService implements OfdConverterService {
             Files.delete(tmp);
             try {
                 throwIfInterrupted();
-                try (OFDExporter exporter = new PDFExporter(ofdPath, tmp)) {
-                    exporter.export();
+                try (OFDReader reader = new OFDReader(ofdPath)) {
+                    applyPrivateCjkFontFallbacks(reader);
+                    try (OFDExporter exporter = new PDFExporter(reader, tmp)) {
+                        exporter.export();
+                    }
                 }
                 throwIfInterrupted();
                 try {
@@ -151,6 +158,28 @@ public class OfdrwConverterService implements OfdConverterService {
     private void throwIfInterrupted() throws InterruptedException {
         if (Thread.currentThread().isInterrupted()) {
             throw new InterruptedException("转换已取消（超时）");
+        }
+    }
+
+    private void applyPrivateCjkFontFallbacks(OFDReader reader) {
+        Path fontDirectory = EmbeddedFontInstaller.fontDirectory();
+        Path sans = fontDirectory.resolve("NotoSansCJKsc-Regular.otf");
+        Path serif = fontDirectory.resolve("NotoSerifCJKsc-Regular.otf");
+        if (!Files.isRegularFile(sans) || !Files.isRegularFile(serif)) {
+            return;
+        }
+        for (CT_Font font : reader.getResMgt().getFonts()) {
+            String name = ((font.getFamilyName() == null ? "" : font.getFamilyName()) + " " + font.getFontName())
+                    .toLowerCase(Locale.ROOT);
+            boolean useSerif = Boolean.TRUE.equals(font.getSerif())
+                    || name.contains("song")
+                    || name.contains("serif")
+                    || name.contains("kai")
+                    || name.contains("fang")
+                    || name.contains("宋")
+                    || name.contains("楷")
+                    || name.contains("仿");
+            font.setFamilyName((useSerif ? serif : sans).toAbsolutePath().toString());
         }
     }
 
