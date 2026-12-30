@@ -72,7 +72,7 @@ public class MainController {
         Executors.newSingleThreadExecutor(daemonThreadFactory());
     private volatile boolean running;
     private volatile boolean scanInProgress;
-    private boolean overwriteAll;
+    private volatile boolean overwriteAll;
     private boolean recursiveScan;
     private Path customOutputDirectory;
     private final String appVersion;
@@ -171,7 +171,7 @@ public class MainController {
     }
 
     public void addInputPaths(Collection<Path> paths) {
-        if (running || scanInProgress) {
+        if (running) {
             return;
         }
         Set<Path> uniqueInputs = FileUtils.uniquePaths(paths);
@@ -180,7 +180,7 @@ public class MainController {
         }
         scanInProgress = true;
         if (view != null) {
-            view.setScanning(true);
+            updateControls();
         }
         boolean recursive = recursiveScan;
         scanExecutor.submit(() -> {
@@ -192,7 +192,7 @@ public class MainController {
                 Platform.runLater(() -> {
                     scanInProgress = false;
                     if (view != null) {
-                        view.setScanning(false);
+                        updateControls();
                     }
                     showError("扫描失败", ex.getMessage());
                 });
@@ -201,7 +201,12 @@ public class MainController {
     }
 
     public void addInputFiles(Collection<Path> paths) {
-        if (running || scanInProgress) {
+        if (running) {
+            int count = FileUtils.uniquePaths(paths).size();
+            showInfo(
+                "转换进行中",
+                "本次导入的 " + count + " 个文件已忽略，请在转换完成后重新添加。"
+            );
             return;
         }
         Set<Path> unique = FileUtils.uniquePaths(paths);
@@ -227,6 +232,10 @@ public class MainController {
 
     public void startConversion() {
         if (running) {
+            return;
+        }
+        if (scanInProgress) {
+            showInfo("正在扫描", "请等待扫描完成后再开始转换。");
             return;
         }
         if (tasks.isEmpty()) {
@@ -384,7 +393,7 @@ public class MainController {
     private void completeInputScan(Set<Path> inputs, FileUtils.ScanResult result) {
         scanInProgress = false;
         if (view != null) {
-            view.setScanning(false);
+            updateControls();
         }
         if (!result.warnings().isEmpty()) {
             List<String> warnings = result.warnings().stream().limit(20).toList();
@@ -517,7 +526,7 @@ public class MainController {
 
     private void updateControls() {
         if (view != null) {
-            view.setRunning(running);
+            view.updateControls(running, scanInProgress);
         }
     }
 

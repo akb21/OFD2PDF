@@ -115,16 +115,13 @@ public class MainView {
         taskTable.refresh();
     }
 
-    public void setRunning(boolean running) {
+    public void updateControls(boolean running, boolean scanning) {
         selectFilesButton.setDisable(running);
         selectFolderButton.setDisable(running);
         chooseOutputButton.setDisable(running);
         resetOutputButton.setDisable(running);
         recursiveScanCheckBox.setDisable(running);
-        startConversionButton.setDisable(running);
-    }
-
-    public void setScanning(boolean scanning) {
+        startConversionButton.setDisable(running || scanning);
         root.setCursor(scanning ? Cursor.WAIT : Cursor.DEFAULT);
     }
 
