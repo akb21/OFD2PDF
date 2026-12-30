@@ -495,15 +495,15 @@ public class MainController {
         }
         long success = tasks
             .stream()
-            .filter(t -> "成功".equals(t.statusProperty().get()))
+            .filter(t -> t.getTaskStatus() == TaskStatus.SUCCESS)
             .count();
         long failed = tasks
             .stream()
-            .filter(t -> "失败".equals(t.statusProperty().get()))
+            .filter(t -> t.getTaskStatus() == TaskStatus.FAILED)
             .count();
         long skipped = tasks
             .stream()
-            .filter(t -> "已跳过".equals(t.statusProperty().get()))
+            .filter(t -> t.getTaskStatus() == TaskStatus.SKIPPED)
             .count();
         view.updateSummary(
             tasks.size(),
