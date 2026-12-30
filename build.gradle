@@ -193,6 +193,7 @@ ext {
 application {
     mainClass = 'info.akb21.ofd2pdf.launcher.AppLauncher'
     applicationName = appName
+    applicationDefaultJvmArgs = ['-Dfile.encoding=UTF-8', "-Xmx${launcherMaxHeap}"]
 }
 
 distributions {
@@ -445,6 +446,7 @@ tasks.register('calculateRuntimeModules') {
     inputs.files(fileTree(packageInputDir) {
         include '**/*.jar'
     })
+    inputs.property('extraModules', providers.gradleProperty('ofd2pdf.extraModules').getOrElse('jdk.unsupported'))
     outputs.file(runtimeModulesFile)
 
     doLast {
