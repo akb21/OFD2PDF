@@ -219,6 +219,8 @@ dependencies {
 
     testImplementation platform("org.junit:junit-bom:${junitVersion}")
     testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation "org.ofdrw:ofdrw-layout:${ofdrwVersion}"
+    testImplementation 'org.apache.pdfbox:pdfbox:3.0.8'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
