@@ -8,6 +8,7 @@ import java.util.List;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Parent;
+import javafx.scene.Cursor;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Hyperlink;
@@ -121,6 +122,10 @@ public class MainView {
         resetOutputButton.setDisable(running);
         recursiveScanCheckBox.setDisable(running);
         startConversionButton.setDisable(running);
+    }
+
+    public void setScanning(boolean scanning) {
+        root.setCursor(scanning ? Cursor.WAIT : Cursor.DEFAULT);
     }
 
     private TableView<ConversionTask> createTaskTable(MainController controller) {

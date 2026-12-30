@@ -68,7 +68,10 @@ public class MainController {
         FXCollections.observableArrayList();
     private final ExecutorService executor =
         Executors.newSingleThreadExecutor(daemonThreadFactory());
+    private final ExecutorService scanExecutor =
+        Executors.newSingleThreadExecutor(daemonThreadFactory());
     private volatile boolean running;
+    private volatile boolean scanInProgress;
     private boolean overwriteAll;
     private boolean recursiveScan;
     private Path customOutputDirectory;
@@ -168,44 +171,37 @@ public class MainController {
     }
 
     public void addInputPaths(Collection<Path> paths) {
-        if (running) {
+        if (running || scanInProgress) {
             return;
         }
         Set<Path> uniqueInputs = FileUtils.uniquePaths(paths);
         if (uniqueInputs.isEmpty()) {
             return;
         }
-
-        List<Path> ofdFiles = FileUtils.collectOfdFiles(
-            uniqueInputs,
-            recursiveScan
-        );
-        if (ofdFiles.isEmpty()) {
-            showInfo(
-                "未找到 OFD 文件",
-                recursiveScan
-                    ? "所选路径中未找到任何 .ofd 文件。"
-                    : "所选路径的当前目录中未找到任何 .ofd 文件。"
-            );
-            return;
+        scanInProgress = true;
+        if (view != null) {
+            view.setScanning(true);
         }
-
-        for (Path path : uniqueInputs) {
-            if (Files.isDirectory(path)) {
-                rememberInputDirectory(path);
-                break;
+        boolean recursive = recursiveScan;
+        scanExecutor.submit(() -> {
+            try {
+                FileUtils.ScanResult result = FileUtils.collectOfdFiles(uniqueInputs, recursive);
+                Platform.runLater(() -> completeInputScan(uniqueInputs, result));
+            } catch (RuntimeException ex) {
+                log.error("扫描 OFD 文件失败", ex);
+                Platform.runLater(() -> {
+                    scanInProgress = false;
+                    if (view != null) {
+                        view.setScanning(false);
+                    }
+                    showError("扫描失败", ex.getMessage());
+                });
             }
-            Path parent = path.getParent();
-            if (parent != null) {
-                rememberInputDirectory(parent);
-                break;
-            }
-        }
-        addInputFiles(ofdFiles);
+        });
     }
 
     public void addInputFiles(Collection<Path> paths) {
-        if (running) {
+        if (running || scanInProgress) {
             return;
         }
         Set<Path> unique = FileUtils.uniquePaths(paths);
@@ -382,6 +378,45 @@ public class MainController {
 
     public void shutdown() {
         executor.shutdownNow();
+        scanExecutor.shutdownNow();
+    }
+
+    private void completeInputScan(Set<Path> inputs, FileUtils.ScanResult result) {
+        scanInProgress = false;
+        if (view != null) {
+            view.setScanning(false);
+        }
+        if (!result.warnings().isEmpty()) {
+            List<String> warnings = result.warnings().stream().limit(20).toList();
+            String content = String.join("\n", warnings);
+            if (result.warnings().size() > warnings.size()) {
+                content += "\n其余 " + (result.warnings().size() - warnings.size()) + " 个问题已省略。";
+            }
+            showError("扫描时遇到问题", content);
+        }
+        if (result.files().isEmpty()) {
+            if (result.warnings().isEmpty()) {
+                showInfo(
+                    "未找到 OFD 文件",
+                    recursiveScan
+                        ? "所选路径中未找到任何 .ofd 文件。"
+                        : "所选路径的当前目录中未找到任何 .ofd 文件。"
+                );
+            }
+            return;
+        }
+        for (Path path : inputs) {
+            if (Files.isDirectory(path)) {
+                rememberInputDirectory(path);
+                break;
+            }
+            Path parent = path.getParent();
+            if (parent != null) {
+                rememberInputDirectory(parent);
+                break;
+            }
+        }
+        addInputFiles(result.files());
     }
 
     private boolean containsTask(Path sourcePath) {
