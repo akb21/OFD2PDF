@@ -88,6 +88,12 @@ public final class EmbeddedFontInstaller {
     private static void registerAliases(Path font, List<String> aliases) {
         FontLoader loader = FontLoader.getInstance();
         for (String alias : aliases) {
+            String existing = loader.getSystemFontPath(alias, alias);
+            if (existing != null && Files.isRegularFile(Path.of(existing))) {
+                continue;
+            }
+            // Bold/Italic aliases intentionally use the bundled Regular font because
+            // the bundled fonts do not include real bold or italic weight variants.
             loader.addSystemFontMapping(alias, font.toString());
             loader.addSystemFontMapping(alias + "-Bold", font.toString());
             loader.addSystemFontMapping(alias + "-Italic", font.toString());
