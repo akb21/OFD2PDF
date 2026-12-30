@@ -17,6 +17,8 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -31,8 +33,11 @@ import javafx.scene.layout.VBox;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class MainController {
+    private static final Logger log = LoggerFactory.getLogger(MainController.class);
 
     private record NamedLink(String name, String url) {}
 
@@ -217,24 +222,20 @@ public class MainController {
         running = true;
         updateControls();
 
-        executor.submit(() -> {
-            BatchSummary summary = conversionManager.convertAll(
-                List.copyOf(tasks),
-                this::confirmOverwriteOnFxThread,
-                (task, update) ->
-                    runOnFxThreadAndWait(() -> {
-                        task.setStatus(update.status());
-                        task.setMessage(update.message());
-                        view.refreshTaskTable();
-                        refreshSummary();
-                    })
-            );
-
-            Platform.runLater(() -> {
-                running = false;
-                updateControls();
-                refreshSummary();
-                showInfo(
+        executor.submit(() ->
+            runBatch(
+                () -> conversionManager.convertAll(
+                    List.copyOf(tasks),
+                    this::confirmOverwriteOnFxThread,
+                    (task, update) ->
+                        runOnFxThreadAndWait(() -> {
+                            task.setStatus(update.status());
+                            task.setMessage(update.message());
+                            view.refreshTaskTable();
+                            refreshSummary();
+                        })
+                ),
+                summary -> Platform.runLater(() -> showInfo(
                     "转换完成",
                     "总数: " +
                         summary.total() +
@@ -244,9 +245,36 @@ public class MainController {
                         summary.failed() +
                         "\n跳过: " +
                         summary.skipped()
-                );
-            });
-        });
+                )),
+                error -> {
+                    log.error("批量转换异常", error);
+                    Platform.runLater(() ->
+                        showError("转换失败", error.getMessage())
+                    );
+                },
+                () -> Platform.runLater(() -> {
+                    running = false;
+                    updateControls();
+                    refreshSummary();
+                })
+            )
+        );
+    }
+
+    static void runBatch(
+        Supplier<BatchSummary> conversion,
+        Consumer<BatchSummary> onSuccess,
+        Consumer<Throwable> onFailure,
+        Runnable onFinally
+    ) {
+        try {
+            BatchSummary summary = conversion.get();
+            onSuccess.accept(summary);
+        } catch (Throwable error) {
+            onFailure.accept(error);
+        } finally {
+            onFinally.run();
+        }
     }
 
     public void openOutputDirectory() {
