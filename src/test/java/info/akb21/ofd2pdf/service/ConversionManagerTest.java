@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
 import org.junit.jupiter.api.Test;
 
@@ -178,6 +179,20 @@ class ConversionManagerTest {
         assertEquals(3, executions.get());
         assertEquals(3, summary.success());
         assertEquals(0, summary.failed());
+    }
+
+    @Test
+    void shouldRunConversionOnNamedDaemonThread() {
+        AtomicBoolean daemonWorker = new AtomicBoolean();
+        ConversionManager manager = new ConversionManager((ofdPath, pdfPath, overwrite) -> {
+            Thread thread = Thread.currentThread();
+            daemonWorker.set(thread.isDaemon() && thread.getName().startsWith("ofd2pdf-worker-"));
+            return new ConversionResult(ofdPath, pdfPath, TaskStatus.SUCCESS, "转换成功", 0);
+        }, 1);
+
+        manager.convertAll(List.of(task("daemon-worker")), task -> true, (task, update) -> {});
+
+        assertTrue(daemonWorker.get());
     }
 
     @Test

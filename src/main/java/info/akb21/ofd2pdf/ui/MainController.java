@@ -17,6 +17,8 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javafx.application.Platform;
@@ -39,6 +41,7 @@ import org.slf4j.LoggerFactory;
 
 public class MainController {
     private static final Logger log = LoggerFactory.getLogger(MainController.class);
+    private static final AtomicInteger WORKER_SEQUENCE = new AtomicInteger();
 
     private record NamedLink(String name, String url) {}
 
@@ -64,13 +67,21 @@ public class MainController {
     private final ObservableList<ConversionTask> tasks =
         FXCollections.observableArrayList();
     private final ExecutorService executor =
-        Executors.newSingleThreadExecutor();
+        Executors.newSingleThreadExecutor(daemonThreadFactory());
     private volatile boolean running;
     private boolean overwriteAll;
     private boolean recursiveScan;
     private Path customOutputDirectory;
     private final String appVersion;
     private MainView view;
+
+    private static ThreadFactory daemonThreadFactory() {
+        return runnable -> {
+            Thread thread = new Thread(runnable, "ofd2pdf-worker-" + WORKER_SEQUENCE.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        };
+    }
 
     public MainController(
         Stage stage,

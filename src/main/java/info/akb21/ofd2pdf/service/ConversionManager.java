@@ -22,6 +22,8 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,6 +33,7 @@ public class ConversionManager {
     private final int parallelism;
     private final long timeout;
     private final TimeUnit timeoutUnit;
+    private static final AtomicInteger THREAD_SEQUENCE = new AtomicInteger();
 
     public ConversionManager(OfdConverterService converterService) {
         this(converterService, Math.max(1, Runtime.getRuntime().availableProcessors()));
@@ -174,9 +177,13 @@ public class ConversionManager {
         }
 
         ExecutorService executor = Executors.newFixedThreadPool(
-            Math.min(parallelism, preparedTasks.size())
+            Math.min(parallelism, preparedTasks.size()),
+            daemonThreadFactory("ofd2pdf-worker")
         );
-        ScheduledExecutorService watchdog = Executors.newScheduledThreadPool(1);
+        ScheduledExecutorService watchdog = Executors.newScheduledThreadPool(
+            1,
+            daemonThreadFactory("ofd2pdf-watchdog")
+        );
         try {
             Set<ConversionTask> timedOutTasks = ConcurrentHashMap.newKeySet();
             Map<ConversionTask, Future<?>> taskFutures = new ConcurrentHashMap<>();
@@ -297,5 +304,13 @@ public class ConversionManager {
     }
 
     private record PreparedTask(ConversionTask task, Path targetPath, boolean overwrite) {
+    }
+
+    private static ThreadFactory daemonThreadFactory(String prefix) {
+        return runnable -> {
+            Thread thread = new Thread(runnable, prefix + "-" + THREAD_SEQUENCE.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        };
     }
 }
