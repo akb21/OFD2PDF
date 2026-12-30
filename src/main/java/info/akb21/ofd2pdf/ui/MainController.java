@@ -25,6 +25,7 @@ import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Alert;
+import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
@@ -65,6 +66,7 @@ public class MainController {
     private final ExecutorService executor =
         Executors.newSingleThreadExecutor();
     private volatile boolean running;
+    private boolean overwriteAll;
     private boolean recursiveScan;
     private Path customOutputDirectory;
     private final String appVersion;
@@ -225,6 +227,7 @@ public class MainController {
             return;
         }
 
+        overwriteAll = false;
         running = true;
         updateControls();
 
@@ -384,6 +387,9 @@ public class MainController {
     }
 
     private boolean confirmOverwriteOnFxThread(ConversionTask task) {
+        if (overwriteAll) {
+            return true;
+        }
         final boolean[] result = new boolean[1];
         CountDownLatch latch = new CountDownLatch(1);
 
@@ -394,10 +400,17 @@ public class MainController {
             alert.setContentText(
                 task.getTargetPath().toAbsolutePath().toString()
             );
-            result[0] = alert
+            ButtonType overwrite = new ButtonType("覆盖", ButtonBar.ButtonData.YES);
+            ButtonType cancel = new ButtonType("取消", ButtonBar.ButtonData.CANCEL_CLOSE);
+            ButtonType overwriteAllButton = new ButtonType("全部覆盖", ButtonBar.ButtonData.YES);
+            alert.getButtonTypes().setAll(overwrite, cancel, overwriteAllButton);
+            ButtonType selected = alert
                 .showAndWait()
-                .filter(ButtonType.OK::equals)
-                .isPresent();
+                .orElse(cancel);
+            if (selected == overwriteAllButton) {
+                overwriteAll = true;
+            }
+            result[0] = selected == overwrite || selected == overwriteAllButton;
             latch.countDown();
         });
 

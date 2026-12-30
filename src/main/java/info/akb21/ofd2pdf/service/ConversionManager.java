@@ -115,7 +115,7 @@ public class ConversionManager {
             }
 
             Path current = resolvedTargets.getOrDefault(task, task.getTargetPath());
-            Path renamed = uniqueSuffixPath(current, reserved, seen, occurrence);
+            Path renamed = uniqueSuffixPath(current, reserved, occurrence);
             reserved.add(normalizedTargetKey(renamed));
             resolvedTargets.put(task, renamed);
             updateHandler.accept(
@@ -129,7 +129,6 @@ public class ConversionManager {
     private Path uniqueSuffixPath(
             Path original,
             Set<String> reserved,
-            Map<String, Integer> seen,
             int occurrence
     ) {
         String fileName = original.getFileName().toString();
@@ -142,7 +141,7 @@ public class ConversionManager {
             String candidateName = base + "_" + suffix + extension;
             Path candidate = original.resolveSibling(candidateName);
             String candidateKey = normalizedTargetKey(candidate);
-            if (!reserved.contains(candidateKey)) {
+            if (!reserved.contains(candidateKey) && Files.notExists(candidate)) {
                 return candidate;
             }
             suffix++;

@@ -206,6 +206,33 @@ class ConversionManagerTest {
         assertTrue(messages.stream().anyMatch(message -> message.contains("已改为 发票_2.pdf")));
     }
 
+    @Test
+    void shouldSkipDiskTargetsWhenRenamingDuplicateBatchTargets() throws IOException {
+        ConversionManager manager = new ConversionManager((ofdPath, pdfPath, overwrite) -> {
+            try {
+                Files.writeString(pdfPath, "converted");
+            } catch (IOException ex) {
+                throw new RuntimeException(ex);
+            }
+            return new ConversionResult(ofdPath, pdfPath, TaskStatus.SUCCESS, "转换成功", 0);
+        }, 1);
+        Path directory = Files.createTempDirectory("ofd2pdf-disk-conflict");
+        Path occupied = directory.resolve("发票_2.pdf");
+        Files.writeString(occupied, "keep");
+        ConversionTask first = new ConversionTask(directory.resolve("A/发票.ofd"), directory.resolve("发票.pdf"));
+        ConversionTask second = new ConversionTask(directory.resolve("B/发票.ofd"), directory.resolve("发票.pdf"));
+
+        BatchSummary summary = manager.convertAll(
+            List.of(first, second),
+            task -> true,
+            (task, update) -> applyUpdate(task, update)
+        );
+
+        assertEquals(directory.resolve("发票_3.pdf"), second.getTargetPath());
+        assertEquals("keep", Files.readString(occupied));
+        assertEquals(2, summary.success());
+    }
+
     private static ConversionTask task(String name) {
         return new ConversionTask(
             Path.of("/tmp", name + ".ofd"),
