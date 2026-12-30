@@ -178,6 +178,107 @@ tasks.register('collectThirdPartyLicenses') {
     }
 }
 
+tasks.register('collectThirdPartyLicenses') {
+    group = 'distribution'
+    description = 'Collect runtime dependency license texts and Maven license metadata.'
+    inputs.files(configurations.runtimeClasspath)
+    inputs.file(layout.projectDirectory.file('packaging/licenses/manual-mappings.properties'))
+    outputs.dir(thirdPartyLicensesDir)
+
+    doLast {
+        def outputDir = thirdPartyLicensesDir.get().asFile
+        project.delete(outputDir)
+        outputDir.mkdirs()
+        def mappingsFile = layout.projectDirectory.file('packaging/licenses/manual-mappings.properties').asFile
+        def manualMappings = new Properties()
+        if (mappingsFile.exists()) {
+            mappingsFile.withInputStream { manualMappings.load(it) }
+        }
+        def missingMappings = []
+
+        configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+            def module = artifact.moduleVersion.id
+            def coordinates = "${module.group}:${module.name}"
+            def safeGroup = module.group.replaceAll('[^A-Za-z0-9_.-]', '_')
+            def targetDir = new File(outputDir, "${safeGroup}-${module.name}")
+            targetDir.mkdirs()
+            def extracted = []
+            new java.util.zip.ZipFile(artifact.file).withCloseable { jar ->
+                def entries = jar.entries()
+                while (entries.hasMoreElements()) {
+                    def entry = entries.nextElement()
+                    if (!entry.directory && entry.name ==~ /(?i)META-INF\/(LICENSE|NOTICE)(\..*|[-_].*)?/) {
+                        def target = new File(targetDir, entry.name.replace('/', '_'))
+                        jar.getInputStream(entry).withCloseable { input -> target.withOutputStream { it << input } }
+                        extracted << target
+                    }
+                }
+            }
+
+            def versionDir = new File(gradle.gradleUserHomeDir,
+                    "caches/modules-2/files-2.1/${module.group}/${module.name}/${module.version}")
+            def pomFiles = versionDir.exists()
+                    ? fileTree(versionDir).matching { include '**/*.pom' }.files
+                    : [] as Set
+            def pomLicenseLines = []
+            pomFiles.each { pom ->
+                def currentPom = pom
+                int depth = 0
+                while (currentPom != null && depth++ < 8) {
+                    def projectNode = new XmlSlurper(false, false).parse(currentPom)
+                    projectNode.licenses.license.each { license ->
+                        def name = license.name.text().trim()
+                        def url = license.url.text().trim()
+                        def distribution = license.distribution.text().trim()
+                        if (name || url || distribution) {
+                            pomLicenseLines << "License: ${name ?: 'unspecified'}"
+                            if (url) pomLicenseLines << "URL: ${url}"
+                            if (distribution) pomLicenseLines << "Distribution: ${distribution}"
+                            pomLicenseLines << ''
+                        }
+                    }
+                    def parent = projectNode.parent
+                    if (parent.isEmpty()) {
+                        currentPom = null
+                    } else {
+                        def parentGroup = parent.groupId.text().trim()
+                        def parentName = parent.artifactId.text().trim()
+                        def parentVersion = parent.version.text().trim()
+                        def parentDir = new File(gradle.gradleUserHomeDir,
+                                "caches/modules-2/files-2.1/${parentGroup}/${parentName}/${parentVersion}")
+                        def parentPoms = parentDir.exists()
+                                ? fileTree(parentDir).matching { include '**/*.pom' }.files
+                                : [] as Set
+                        currentPom = parentPoms ? parentPoms.first() : null
+                    }
+                }
+            }
+            if (!pomLicenseLines.isEmpty()) {
+                new File(targetDir, 'POM-LICENSES.txt').setText(pomLicenseLines.unique().join(System.lineSeparator()), 'UTF-8')
+            }
+
+            if (extracted.isEmpty() && pomLicenseLines.isEmpty()) {
+                def mapping = manualMappings.getProperty(coordinates)
+                if (!mapping) {
+                    missingMappings << "${coordinates}:${module.version}"
+                } else {
+                    def mappedLicense = layout.projectDirectory.file(mapping).asFile
+                    if (!mappedLicense.isFile()) {
+                        throw new GradleException("Mapped license file does not exist for ${coordinates}: ${mapping}")
+                    }
+                    project.copy {
+                        from mappedLicense
+                        into targetDir
+                    }
+                }
+            }
+        }
+        if (!missingMappings.isEmpty()) {
+            throw new GradleException("No license text, POM license metadata, or manual mapping for:\n${missingMappings.join('\n')}")
+        }
+    }
+}
+
 repositories {
     mavenCentral()
 }
@@ -435,7 +536,7 @@ tasks.register('packageNoRuntimeZip', Copy) {
 
     from(tasks.named('distZip'))
     into(noRuntimeDestDir)
-    rename { noRuntimeZipName }
+    rename { "${appName}-${project.version}-${packagePlatform}-${packageArch}-no-runtime-${packageDate}.zip" }
 }
 
 tasks.register('calculateRuntimeModules') {
@@ -541,7 +642,6 @@ tasks.register('packageAppImage') {
     doLast {
         def destDir = linuxAppImageDir.get().asFile
         def runtimeModules = runtimeModulesFile.get().asFile.text.trim()
-        fileSystemOperations.delete { delete(destDir) }
         destDir.mkdirs()
         execOperations.exec {
             commandLine(linuxAppImageArgs(destDir, runtimeModules))
