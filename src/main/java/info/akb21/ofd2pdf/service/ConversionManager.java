@@ -66,19 +66,20 @@ public class ConversionManager {
         List<PreparedTask> executableTasks = new ArrayList<>();
         int skipped = 0;
 
-        resolveBatchTargetConflicts(tasks, updateHandler);
+        Map<ConversionTask, Path> resolvedTargets = resolveBatchTargetConflicts(tasks, updateHandler);
 
         for (ConversionTask task : tasks) {
-            if (Files.exists(task.getTargetPath())) {
+            Path targetPath = resolvedTargets.get(task);
+            if (Files.exists(targetPath)) {
                 boolean overwrite = overwriteDecider.apply(task);
                 if (!overwrite) {
                     updateHandler.accept(task, new TaskUpdate(TaskStatus.SKIPPED, "目标文件已存在，已跳过"));
                     skipped++;
                     continue;
                 }
-                executableTasks.add(new PreparedTask(task, true));
+                executableTasks.add(new PreparedTask(task, targetPath, true));
             } else {
-                executableTasks.add(new PreparedTask(task, false));
+                executableTasks.add(new PreparedTask(task, targetPath, false));
             }
         }
 
@@ -92,10 +93,11 @@ public class ConversionManager {
         );
     }
 
-    private void resolveBatchTargetConflicts(
+    private Map<ConversionTask, Path> resolveBatchTargetConflicts(
             List<ConversionTask> tasks,
             BiConsumer<ConversionTask, TaskUpdate> updateHandler
     ) {
+        Map<ConversionTask, Path> resolvedTargets = new HashMap<>();
         Set<String> reserved = new HashSet<>();
         for (ConversionTask task : tasks) {
             String key = normalizedTargetKey(task.getTargetPath());
@@ -108,19 +110,20 @@ public class ConversionManager {
             int occurrence = seen.getOrDefault(key, 0) + 1;
             seen.put(key, occurrence);
             if (occurrence == 1) {
+                resolvedTargets.put(task, task.getTargetPath());
                 continue;
             }
 
-            Path current = task.getTargetPath();
+            Path current = resolvedTargets.getOrDefault(task, task.getTargetPath());
             Path renamed = uniqueSuffixPath(current, reserved, seen, occurrence);
             reserved.add(normalizedTargetKey(renamed));
-            task.setTargetPath(renamed);
+            resolvedTargets.put(task, renamed);
             updateHandler.accept(
                 task,
-                new TaskUpdate(TaskStatus.PENDING, "输出重名，已改为 " + renamed.getFileName())
+                new TaskUpdate(TaskStatus.PENDING, "输出重名，已改为 " + renamed.getFileName(), renamed)
             );
-            task.setMessage("输出重名，已改为 " + renamed.getFileName());
         }
+        return resolvedTargets;
     }
 
     private Path uniqueSuffixPath(
@@ -183,6 +186,7 @@ public class ConversionManager {
                 FutureTask<TaskStatus> future = new FutureTask<>(
                     () -> runTask(
                         task.task(),
+                        task.targetPath(),
                         task.overwrite(),
                         updateHandler,
                         watchdog,
@@ -247,14 +251,10 @@ public class ConversionManager {
             if (cause != null && cause.getMessage() != null && !cause.getMessage().isBlank()) {
                 message = "转换执行失败：" + cause.getMessage();
             }
-            task.setStatus(TaskStatus.FAILED);
-            task.setMessage(message);
             updateHandler.accept(task, new TaskUpdate(TaskStatus.FAILED, message));
             return TaskStatus.FAILED;
         } catch (CancellationException ex) {
             timedOutTasks.add(task);
-            task.setStatus(TaskStatus.FAILED);
-            task.setMessage("转换超时");
             updateHandler.accept(task, new TaskUpdate(TaskStatus.FAILED, "转换超时"));
             return TaskStatus.FAILED;
         }
@@ -262,6 +262,7 @@ public class ConversionManager {
 
     private TaskStatus runTask(
             ConversionTask task,
+            Path targetPath,
             boolean overwrite,
             BiConsumer<ConversionTask, TaskUpdate> updateHandler,
             ScheduledExecutorService watchdog,
@@ -278,7 +279,7 @@ public class ConversionManager {
         try {
             updateHandler.accept(task, new TaskUpdate(TaskStatus.RUNNING, "正在转换"));
 
-            ConversionResult result = converterService.convert(task.getSourcePath(), task.getTargetPath(), overwrite);
+            ConversionResult result = converterService.convert(task.getSourcePath(), targetPath, overwrite);
             if (timedOutTasks.contains(task)) {
                 return TaskStatus.FAILED;
             }
@@ -290,9 +291,12 @@ public class ConversionManager {
         }
     }
 
-    public record TaskUpdate(TaskStatus status, String message) {
+    public record TaskUpdate(TaskStatus status, String message, Path newTargetPath) {
+        public TaskUpdate(TaskStatus status, String message) {
+            this(status, message, null);
+        }
     }
 
-    private record PreparedTask(ConversionTask task, boolean overwrite) {
+    private record PreparedTask(ConversionTask task, Path targetPath, boolean overwrite) {
     }
 }

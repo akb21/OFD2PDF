@@ -6,8 +6,8 @@ import javafx.beans.property.StringProperty;
 
 public class ConversionTask {
     private final Path sourcePath;
-    private Path targetPath;
-    private TaskStatus taskStatus = TaskStatus.PENDING;
+    private volatile Path targetPath;
+    private volatile TaskStatus taskStatus = TaskStatus.PENDING;
     private final StringProperty sourceName = new SimpleStringProperty();
     private final StringProperty status = new SimpleStringProperty(TaskStatus.PENDING.getDisplayName());
     private final StringProperty outputPath = new SimpleStringProperty();

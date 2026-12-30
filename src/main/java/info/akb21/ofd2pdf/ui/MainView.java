@@ -218,16 +218,20 @@ public class MainView {
         );
 
         dropZone.setOnDragOver(event -> {
-            if (event.getDragboard().hasFiles()) {
+            if (!controller.isRunning() && event.getDragboard().hasFiles()) {
                 event.acceptTransferModes(javafx.scene.input.TransferMode.COPY);
             }
             event.consume();
         });
 
         dropZone.setOnDragDropped(event -> {
-            List<Path> paths = event.getDragboard().getFiles().stream().map(java.io.File::toPath).toList();
-            controller.addInputPaths(paths);
-            event.setDropCompleted(true);
+            if (!controller.isRunning() && event.getDragboard().hasFiles()) {
+                List<Path> paths = event.getDragboard().getFiles().stream().map(java.io.File::toPath).toList();
+                controller.addInputPaths(paths);
+                event.setDropCompleted(true);
+            } else {
+                event.setDropCompleted(false);
+            }
             event.consume();
         });
 

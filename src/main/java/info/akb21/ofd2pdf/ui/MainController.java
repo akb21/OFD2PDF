@@ -155,6 +155,9 @@ public class MainController {
     }
 
     public void addInputPaths(Collection<Path> paths) {
+        if (running) {
+            return;
+        }
         Set<Path> uniqueInputs = FileUtils.uniquePaths(paths);
         if (uniqueInputs.isEmpty()) {
             return;
@@ -189,6 +192,9 @@ public class MainController {
     }
 
     public void addInputFiles(Collection<Path> paths) {
+        if (running) {
+            return;
+        }
         Set<Path> unique = FileUtils.uniquePaths(paths);
         int duplicates = 0;
 
@@ -229,6 +235,9 @@ public class MainController {
                     this::confirmOverwriteOnFxThread,
                     (task, update) ->
                         runOnFxThreadAndWait(() -> {
+                            if (update.newTargetPath() != null) {
+                                task.setTargetPath(update.newTargetPath());
+                            }
                             task.setStatus(update.status());
                             task.setMessage(update.message());
                             view.refreshTaskTable();

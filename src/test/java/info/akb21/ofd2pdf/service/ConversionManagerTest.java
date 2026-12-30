@@ -82,8 +82,7 @@ class ConversionManagerTest {
             List.of(existingTargetTask),
             task -> false,
             (task, update) -> {
-                task.setStatus(update.status());
-                task.setMessage(update.message());
+                applyUpdate(task, update);
                 updateCount.incrementAndGet();
             }
         );
@@ -110,8 +109,7 @@ class ConversionManagerTest {
             List.of(successTask, failedTask),
             task -> true,
             (task, update) -> {
-                task.setStatus(update.status());
-                task.setMessage(update.message());
+                applyUpdate(task, update);
             }
         );
 
@@ -140,7 +138,10 @@ class ConversionManagerTest {
         BatchSummary summary = manager.convertAll(
             List.of(first, second),
             task -> true,
-            (task, update) -> messages.add(update.message())
+            (task, update) -> {
+                applyUpdate(task, update);
+                messages.add(update.message());
+            }
         );
 
         assertEquals(2, summary.total());
@@ -170,8 +171,7 @@ class ConversionManagerTest {
             List.of(task("queued-1"), task("queued-2"), task("queued-3")),
             task -> true,
             (task, update) -> {
-                task.setStatus(update.status());
-                task.setMessage(update.message());
+                applyUpdate(task, update);
             }
         );
 
@@ -195,8 +195,7 @@ class ConversionManagerTest {
             List.of(first, second),
             task -> true,
             (task, update) -> {
-                task.setStatus(update.status());
-                task.setMessage(update.message());
+                applyUpdate(task, update);
                 messages.add(update.message());
             }
         );
@@ -220,5 +219,13 @@ class ConversionManagerTest {
             Files.createFile(directory.resolve(name + ".ofd")),
             directory.resolve(name + ".pdf")
         );
+    }
+
+    private static void applyUpdate(ConversionTask task, ConversionManager.TaskUpdate update) {
+        if (update.newTargetPath() != null) {
+            task.setTargetPath(update.newTargetPath());
+        }
+        task.setStatus(update.status());
+        task.setMessage(update.message());
     }
 }
