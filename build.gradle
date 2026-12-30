@@ -296,26 +296,13 @@ tasks.register('packageNoRuntimeZip', Copy) {
     rename { "${appName}-${project.version}-${packagePlatform}-${packageArch}-no-runtime-${packageDate}.zip" }
 }
 
-tasks.register('packageAppImage', Exec) {
-    group = 'distribution'
-    description = 'Build a Linux app image that bundles the runtime.'
-    dependsOn tasks.named('calculateRuntimeModules')
-    onlyIf {
-        isLinux
-    }
-
-    doFirst {
-        def destDir = linuxAppImageDir.get().asFile
-        def runtimeModules = runtimeModulesFile.get().asFile.text.trim()
-        destDir.mkdirs()
-        commandLine = linuxAppImageArgs(destDir, runtimeModules)
-    }
-}
-
 tasks.register('calculateRuntimeModules') {
     group = 'distribution'
     description = 'Analyze application dependencies with jdeps and generate the minimal JDK module list for jpackage.'
     dependsOn tasks.named('prepareJpackageInput')
+    inputs.files(fileTree(packageInputDir) {
+        include '**/*.jar'
+    })
     outputs.file(runtimeModulesFile)
 
     doLast {
@@ -327,39 +314,47 @@ tasks.register('calculateRuntimeModules') {
 
         runtimeModulesOutput.parentFile.mkdirs()
 
-        def jdepsOutputProperty = 'jdeps.runtime.modules'
-        ant.exec(
-                executable: 'jdeps',
-                failonerror: true,
-                outputproperty: jdepsOutputProperty
-        ) {
-            arg(value: '--multi-release')
-            arg(value: JavaVersion.current().majorVersion)
-            arg(value: '--ignore-missing-deps')
-            arg(value: '--recursive')
-            arg(value: '--print-module-deps')
-            arg(value: '--class-path')
-            arg(value: classpathJars.collect { it.absolutePath }.join(File.pathSeparator))
-            arg(value: mainJar.absolutePath)
+        def jdepsOutput = new ByteArrayOutputStream()
+        execOperations.exec {
+            commandLine(
+                    'jdeps',
+                    '--multi-release', JavaVersion.current().majorVersion,
+                    '--ignore-missing-deps',
+                    '--recursive',
+                    '--print-module-deps',
+                    '--class-path', classpathJars.collect { it.absolutePath }.join(File.pathSeparator),
+                    mainJar.absolutePath
+            )
+            standardOutput = jdepsOutput
         }
 
-        def rawJdepsOutput = ant.project.properties[jdepsOutputProperty]?.trim()
-        def detectedModules = rawJdepsOutput
+        def rawJdepsOutput = jdepsOutput.toString('UTF-8').trim()
+        def detectedModuleList = rawJdepsOutput
                 ?.readLines()
                 ?.collect { it.trim() }
                 ?.findAll { it && !it.startsWith('Warning:') }
                 ?.find { it ==~ /[A-Za-z0-9.,_-]+/ }
 
-        if (!detectedModules) {
+        if (!detectedModuleList) {
             throw new GradleException("jdeps did not return a valid runtime module list for ${mainJar.name}. Raw output: ${rawJdepsOutput}")
         }
 
-        runtimeModulesOutput.text = detectedModules + System.lineSeparator()
-        logger.lifecycle("Detected runtime modules: ${detectedModules}")
+        def extraModules = providers.gradleProperty('ofd2pdf.extraModules').getOrElse('jdk.unsupported')
+                .split(',')
+                .collect { it.trim() }
+                .findAll { it }
+        def modules = new LinkedHashSet<String>()
+        modules.addAll(detectedModuleList.split(',').collect { it.trim() }.findAll { it })
+        modules.addAll(extraModules)
+        if (modules.any { !(it ==~ /[A-Za-z0-9._-]+/) }) {
+            throw new GradleException("Invalid module name in ofd2pdf.extraModules: ${extraModules}")
+        }
+        runtimeModulesOutput.text = modules.join(',') + System.lineSeparator()
+        logger.lifecycle("Detected runtime modules: ${modules.join(',')}")
     }
 }
 
-tasks.register('packageWindows', Exec) {
+tasks.register('packageWindows') {
     group = 'distribution'
     description = 'Build a Windows installer with jpackage.'
     dependsOn tasks.named('calculateRuntimeModules'), tasks.named('prepareWindowsJpackageResources')
@@ -367,7 +362,7 @@ tasks.register('packageWindows', Exec) {
         isWindows
     }
 
-    doFirst {
+    doLast {
         def outputDir = packageDestDir.get().asFile
         def runtimeModules = runtimeModulesFile.get().asFile.text.trim()
         outputDir.mkdirs()
@@ -385,18 +380,32 @@ tasks.register('packageWindows', Exec) {
                 '--add-modules', runtimeModules,
                 '--jlink-options', jpackageJlinkOptions
         ]
-        commandLine(addIconIfPresent(args, windowsIconFile))
-    }
-
-    doLast {
-        def outputDir = packageDestDir.get().asFile
+        execOperations.exec {
+            commandLine(addIconIfPresent(args, windowsIconFile))
+        }
         def originalFile = new File(outputDir, "${appName}-${project.version}.exe")
         def renamedFile = new File(outputDir, "${appName}-${project.version}-${packagePlatform}-${packageArch}-${packageDate}.exe")
         renamePackagedArtifact(originalFile, renamedFile)
     }
 }
 
-tasks.register('packageDeb', Exec) {
+tasks.register('packageAppImage') {
+    group = 'distribution'
+    description = 'Build a Linux app image that bundles the runtime.'
+    dependsOn tasks.named('calculateRuntimeModules')
+    onlyIf { isLinux }
+
+    doLast {
+        def destDir = linuxAppImageDir.get().asFile
+        def runtimeModules = runtimeModulesFile.get().asFile.text.trim()
+        destDir.mkdirs()
+        execOperations.exec {
+            commandLine(linuxAppImageArgs(destDir, runtimeModules))
+        }
+    }
+}
+
+tasks.register('packageDeb') {
     group = 'distribution'
     description = 'Build a Linux .deb package with jpackage.'
     dependsOn tasks.named('calculateRuntimeModules')
@@ -405,18 +414,16 @@ tasks.register('packageDeb', Exec) {
         isLinux
     }
 
-    doFirst {
+    doLast {
         def outputDir = packageDestDir.get().asFile
         outputDir.mkdirs()
         def appImageDirFile = locateAppImage(linuxAppImageDir.get().asFile)
         if (!appImageDirFile) {
             throw new GradleException("App image directory not found under ${linuxAppImageDir.get().asFile}")
         }
-        commandLine = linuxDebFromAppImageArgs(outputDir, appImageDirFile)
-    }
-
-    doLast {
-        def outputDir = packageDestDir.get().asFile
+        execOperations.exec {
+            commandLine(linuxDebFromAppImageArgs(outputDir, appImageDirFile))
+        }
         def candidates = outputDir.listFiles()?.findAll { file -> file.name.endsWith('.deb') } ?: []
         candidates.each { file ->
             def renamed = "${appName}-${project.version}-${packagePlatform}-${packageArch}-${packageDate}.deb"
