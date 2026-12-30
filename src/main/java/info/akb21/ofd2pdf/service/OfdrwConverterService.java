@@ -28,6 +28,7 @@ public class OfdrwConverterService implements OfdConverterService {
         ACCESS_DENIED("文件无访问权限"),
         TARGET_EXISTS("目标文件已存在"),
         TARGET_NOT_WRITABLE("目标文件不可写"),
+        CANCELLED("转换已取消（超时）"),
         IO_ERROR("文件读写失败"),
         UNKNOWN("转换失败");
 
@@ -157,11 +158,6 @@ public class OfdrwConverterService implements OfdConverterService {
             current = current.getCause();
         }
 
-        String exactMessage = ex.getMessage();
-        if ("转换已取消（超时）".equals(exactMessage)) {
-            return exactMessage;
-        }
-
         if (ex instanceof FileAlreadyExistsException) {
             return FailureReason.TARGET_EXISTS.message;
         }
@@ -178,13 +174,14 @@ public class OfdrwConverterService implements OfdConverterService {
         return FailureReason.UNKNOWN.message + "：" + reason;
     }
 
-    private void throwIfInterrupted() throws InterruptedException {
+    private void throwIfInterrupted() throws ConversionException {
         if (Thread.currentThread().isInterrupted()) {
-            throw new InterruptedException("转换已取消（超时）");
+            throw new ConversionException(FailureReason.CANCELLED);
         }
     }
 
     private boolean isEncryptionException(Throwable ex) {
+        // Last-resort heuristic: upstream may expose no typed encryption exception.
         String name = ex.getClass().getSimpleName().toLowerCase(Locale.ROOT);
         String message = ex.getMessage();
         String text = ((message == null ? "" : message) + " " + name).toLowerCase(Locale.ROOT);

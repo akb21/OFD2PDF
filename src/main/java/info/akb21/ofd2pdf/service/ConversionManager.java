@@ -168,12 +168,10 @@ public class ConversionManager {
     }
 
     /**
-     * Handler is called by worker threads.
-     * The handler must be thread-safe; JavaFX consumers must wrap UI updates in Platform.runLater().
-     */
-    /**
-     * Runs each timeout from the moment its worker starts. Some exporters may ignore interruption and
-     * remain active until they finish naturally; the converter checks interruption before publishing output.
+     * The update handler is called by worker threads and must be thread-safe; JavaFX consumers must
+     * wrap UI updates in Platform.runLater(). Each timeout runs from the worker start, and exporters
+     * that ignore interruption may remain active until they naturally finish; conversion checks
+     * interruption before publishing output.
      */
     private BatchSummary executePreparedTasks(
             List<PreparedTask> preparedTasks,
