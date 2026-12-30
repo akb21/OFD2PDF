@@ -4,6 +4,7 @@ plugins {
 }
 
 import groovy.xml.XmlSlurper
+import org.gradle.api.file.FileSystemOperations
 import org.gradle.process.ExecOperations
 
 group = 'info.akb21'
@@ -19,7 +20,12 @@ def linuxAppCategory = 'Office'
 def currentOs = org.gradle.internal.os.OperatingSystem.current()
 def isWindows = currentOs.isWindows()
 def isLinux = currentOs.isLinux()
-def packageDate = new Date().format('yyyyMMdd')
+def packageDate = providers.gradleProperty('packageDate')
+        .getOrElse(java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE))
+if (!(packageDate ==~ /\d{8}/)) {
+    throw new GradleException('packageDate must use yyyyMMdd format')
+}
+java.time.LocalDate.parse(packageDate, java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
 def packagePlatform = isWindows ? 'windows'
         : isLinux ? 'linux'
         : 'unknown'
@@ -46,33 +52,51 @@ def linuxIconFile = layout.projectDirectory.file('packaging/assets/app.png').asF
 def linuxAppImageDir = layout.buildDirectory.dir('jpackage/app-image')
 def jpackageJlinkOptions = '--strip-debug --no-header-files --no-man-pages --strip-native-commands --compress=zip-6'
 def execOperations = services.get(ExecOperations)
+def fileSystemOperations = services.get(FileSystemOperations)
+def projectRootDir = layout.projectDirectory.asFile
+def gradleUserHomeDir = gradle.gradleUserHomeDir
+def manualLicenseMappingsFile = new File(projectRootDir, 'packaging/licenses/manual-mappings.properties')
 
 tasks.register('collectThirdPartyLicenses') {
     group = 'distribution'
     description = 'Collect runtime dependency license texts and Maven license metadata.'
     inputs.files(configurations.runtimeClasspath)
-    inputs.file(layout.projectDirectory.file('packaging/licenses/manual-mappings.properties'))
+    inputs.file(manualLicenseMappingsFile)
     outputs.dir(thirdPartyLicensesDir)
 
     doLast {
         def outputDir = thirdPartyLicensesDir.get().asFile
-        project.delete(outputDir)
+        fileSystemOperations.delete { delete(outputDir) }
         outputDir.mkdirs()
-        def mappingsFile = layout.projectDirectory.file('packaging/licenses/manual-mappings.properties').asFile
         def manualMappings = new Properties()
-        if (mappingsFile.exists()) {
-            mappingsFile.withInputStream { manualMappings.load(it) }
+        if (manualLicenseMappingsFile.exists()) {
+            manualLicenseMappingsFile.withInputStream { manualMappings.load(it) }
         }
         def missingMappings = []
 
-        configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.each { artifact ->
-            def module = artifact.moduleVersion.id
-            def coordinates = "${module.group}:${module.name}"
-            def safeGroup = module.group.replaceAll('[^A-Za-z0-9_.-]', '_')
-            def targetDir = new File(outputDir, "${safeGroup}-${module.name}")
+        inputs.files.files.findAll { it.isFile() && it.name.endsWith('.jar') }.each { artifactFile ->
+            def versionDir = artifactFile.parentFile.parentFile
+            def pomFiles = []
+            if (versionDir.exists()) {
+                def pomPaths = java.nio.file.Files.walk(versionDir.toPath())
+                try {
+                    pomPaths.filter { java.nio.file.Files.isRegularFile(it) && it.toString().endsWith('.pom') }
+                            .forEach { pomFiles << it.toFile() }
+                } finally {
+                    pomPaths.close()
+                }
+            }
+            def rootPom = pomFiles ? new XmlSlurper(false, false).parse(pomFiles.first()) : null
+            def parentNode = rootPom?.parent
+            def group = rootPom?.groupId?.text()?.trim() ?: parentNode?.groupId?.text()?.trim()
+            def artifactName = rootPom?.artifactId?.text()?.trim() ?: artifactFile.name.replaceFirst(/-\d.*$/, '')
+            def version = rootPom?.version?.text()?.trim() ?: parentNode?.version?.text()?.trim() ?: versionDir.name
+            def coordinates = "${group}:${artifactName}"
+            def safeGroup = group.replaceAll('[^A-Za-z0-9_.-]', '_')
+            def targetDir = new File(outputDir, "${safeGroup}-${artifactName}")
             targetDir.mkdirs()
             def extracted = []
-            new java.util.zip.ZipFile(artifact.file).withCloseable { jar ->
+            new java.util.zip.ZipFile(artifactFile).withCloseable { jar ->
                 def entries = jar.entries()
                 while (entries.hasMoreElements()) {
                     def entry = entries.nextElement()
@@ -84,11 +108,6 @@ tasks.register('collectThirdPartyLicenses') {
                 }
             }
 
-            def versionDir = new File(gradle.gradleUserHomeDir,
-                    "caches/modules-2/files-2.1/${module.group}/${module.name}/${module.version}")
-            def pomFiles = versionDir.exists()
-                    ? fileTree(versionDir).matching { include '**/*.pom' }.files
-                    : [] as Set
             def pomLicenseLines = []
             pomFiles.each { pom ->
                 def currentPom = pom
@@ -113,11 +132,18 @@ tasks.register('collectThirdPartyLicenses') {
                         def parentGroup = parent.groupId.text().trim()
                         def parentName = parent.artifactId.text().trim()
                         def parentVersion = parent.version.text().trim()
-                        def parentDir = new File(gradle.gradleUserHomeDir,
+                        def parentDir = new File(gradleUserHomeDir,
                                 "caches/modules-2/files-2.1/${parentGroup}/${parentName}/${parentVersion}")
-                        def parentPoms = parentDir.exists()
-                                ? fileTree(parentDir).matching { include '**/*.pom' }.files
-                                : [] as Set
+                        def parentPoms = []
+                        if (parentDir.exists()) {
+                            def paths = java.nio.file.Files.walk(parentDir.toPath())
+                            try {
+                                paths.filter { java.nio.file.Files.isRegularFile(it) && it.toString().endsWith('.pom') }
+                                        .forEach { parentPoms << it.toFile() }
+                            } finally {
+                                paths.close()
+                            }
+                        }
                         currentPom = parentPoms ? parentPoms.first() : null
                     }
                 }
@@ -129,13 +155,13 @@ tasks.register('collectThirdPartyLicenses') {
             if (extracted.isEmpty() && pomLicenseLines.isEmpty()) {
                 def mapping = manualMappings.getProperty(coordinates)
                 if (!mapping) {
-                    missingMappings << "${coordinates}:${module.version}"
+                    missingMappings << "${coordinates}:${version}"
                 } else {
-                    def mappedLicense = layout.projectDirectory.file(mapping).asFile
+                    def mappedLicense = new File(projectRootDir, mapping)
                     if (!mappedLicense.isFile()) {
                         throw new GradleException("Mapped license file does not exist for ${coordinates}: ${mapping}")
                     }
-                    project.copy {
+                    fileSystemOperations.copy {
                         from mappedLicense
                         into targetDir
                     }
@@ -250,12 +276,12 @@ def normalizeDebianDepends = { String dependsValue ->
 }
 
 def normalizeDebPackageDependencies = { File debFile ->
-    def tempRoot = new File(buildDir, "tmp/deb-normalize/${debFile.name}")
+    def tempRoot = layout.buildDirectory.dir("tmp/deb-normalize/${debFile.name}").get().asFile
     def extractDir = new File(tempRoot, 'extract')
     def rebuiltDir = new File(tempRoot, 'rebuilt')
     def controlFile = new File(extractDir, 'DEBIAN/control')
 
-    project.delete(tempRoot)
+    fileSystemOperations.delete { delete(tempRoot) }
     extractDir.mkdirs()
     rebuiltDir.mkdirs()
 
@@ -282,8 +308,8 @@ def normalizeDebPackageDependencies = { File debFile ->
         commandLine('dpkg-deb', '-b', extractDir.absolutePath, rebuiltFile.absolutePath)
     }
 
-    project.delete(debFile)
-    project.copy {
+    fileSystemOperations.delete { delete(debFile) }
+    fileSystemOperations.copy {
         from(rebuiltFile)
         into(debFile.parentFile)
     }
@@ -394,6 +420,7 @@ ProductVersion=${toUnicodeEscapedPropertiesValue(project.version.toString())}
     }
 }
 
+def noRuntimeZipName = "${appName}-${project.version}-${packagePlatform}-${packageArch}-no-runtime-${packageDate}.zip"
 tasks.register('packageNoRuntimeZip', Copy) {
     group = 'distribution'
     description = 'Build a lightweight zip distribution that requires a system-installed Java runtime.'
@@ -401,7 +428,7 @@ tasks.register('packageNoRuntimeZip', Copy) {
 
     from(tasks.named('distZip'))
     into(noRuntimeDestDir)
-    rename { "${appName}-${project.version}-${packagePlatform}-${packageArch}-no-runtime-${packageDate}.zip" }
+    rename { noRuntimeZipName }
 }
 
 tasks.register('calculateRuntimeModules') {
@@ -506,6 +533,7 @@ tasks.register('packageAppImage') {
     doLast {
         def destDir = linuxAppImageDir.get().asFile
         def runtimeModules = runtimeModulesFile.get().asFile.text.trim()
+        fileSystemOperations.delete { delete(destDir) }
         destDir.mkdirs()
         execOperations.exec {
             commandLine(linuxAppImageArgs(destDir, runtimeModules))
