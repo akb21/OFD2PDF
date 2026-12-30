@@ -3,6 +3,7 @@ plugins {
     id 'org.openjfx.javafxplugin' version '0.1.0'
 }
 
+import groovy.xml.XmlSlurper
 import org.gradle.process.ExecOperations
 
 group = 'info.akb21'
@@ -36,6 +37,7 @@ def mainJarName = "${appName}-${version}.jar"
 def packageInputDir = layout.buildDirectory.dir('jpackage/input')
 def packageDestDir = layout.buildDirectory.dir('jpackage/package')
 def noRuntimeDestDir = layout.buildDirectory.dir('package-no-runtime')
+def thirdPartyLicensesDir = layout.buildDirectory.dir('third-party-licenses')
 def runtimeModulesFile = layout.buildDirectory.file('jpackage/runtime-modules.txt')
 def windowsResourceDir = layout.buildDirectory.dir('jpackage/windows-resources')
 def windowsInstallerLocaleArgs = ['-J-Duser.language=zh', '-J-Duser.country=CN']
@@ -44,6 +46,107 @@ def linuxIconFile = layout.projectDirectory.file('packaging/assets/app.png').asF
 def linuxAppImageDir = layout.buildDirectory.dir('jpackage/app-image')
 def jpackageJlinkOptions = '--strip-debug --no-header-files --no-man-pages --strip-native-commands --compress=zip-6'
 def execOperations = services.get(ExecOperations)
+
+tasks.register('collectThirdPartyLicenses') {
+    group = 'distribution'
+    description = 'Collect runtime dependency license texts and Maven license metadata.'
+    inputs.files(configurations.runtimeClasspath)
+    inputs.file(layout.projectDirectory.file('packaging/licenses/manual-mappings.properties'))
+    outputs.dir(thirdPartyLicensesDir)
+
+    doLast {
+        def outputDir = thirdPartyLicensesDir.get().asFile
+        project.delete(outputDir)
+        outputDir.mkdirs()
+        def mappingsFile = layout.projectDirectory.file('packaging/licenses/manual-mappings.properties').asFile
+        def manualMappings = new Properties()
+        if (mappingsFile.exists()) {
+            mappingsFile.withInputStream { manualMappings.load(it) }
+        }
+        def missingMappings = []
+
+        configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+            def module = artifact.moduleVersion.id
+            def coordinates = "${module.group}:${module.name}"
+            def safeGroup = module.group.replaceAll('[^A-Za-z0-9_.-]', '_')
+            def targetDir = new File(outputDir, "${safeGroup}-${module.name}")
+            targetDir.mkdirs()
+            def extracted = []
+            new java.util.zip.ZipFile(artifact.file).withCloseable { jar ->
+                def entries = jar.entries()
+                while (entries.hasMoreElements()) {
+                    def entry = entries.nextElement()
+                    if (!entry.directory && entry.name ==~ /(?i)META-INF\/(LICENSE|NOTICE)(\..*|[-_].*)?/) {
+                        def target = new File(targetDir, entry.name.replace('/', '_'))
+                        jar.getInputStream(entry).withCloseable { input -> target.withOutputStream { it << input } }
+                        extracted << target
+                    }
+                }
+            }
+
+            def versionDir = new File(gradle.gradleUserHomeDir,
+                    "caches/modules-2/files-2.1/${module.group}/${module.name}/${module.version}")
+            def pomFiles = versionDir.exists()
+                    ? fileTree(versionDir).matching { include '**/*.pom' }.files
+                    : [] as Set
+            def pomLicenseLines = []
+            pomFiles.each { pom ->
+                def currentPom = pom
+                int depth = 0
+                while (currentPom != null && depth++ < 8) {
+                    def projectNode = new XmlSlurper(false, false).parse(currentPom)
+                    projectNode.licenses.license.each { license ->
+                        def name = license.name.text().trim()
+                        def url = license.url.text().trim()
+                        def distribution = license.distribution.text().trim()
+                        if (name || url || distribution) {
+                            pomLicenseLines << "License: ${name ?: 'unspecified'}"
+                            if (url) pomLicenseLines << "URL: ${url}"
+                            if (distribution) pomLicenseLines << "Distribution: ${distribution}"
+                            pomLicenseLines << ''
+                        }
+                    }
+                    def parent = projectNode.parent
+                    if (parent.isEmpty()) {
+                        currentPom = null
+                    } else {
+                        def parentGroup = parent.groupId.text().trim()
+                        def parentName = parent.artifactId.text().trim()
+                        def parentVersion = parent.version.text().trim()
+                        def parentDir = new File(gradle.gradleUserHomeDir,
+                                "caches/modules-2/files-2.1/${parentGroup}/${parentName}/${parentVersion}")
+                        def parentPoms = parentDir.exists()
+                                ? fileTree(parentDir).matching { include '**/*.pom' }.files
+                                : [] as Set
+                        currentPom = parentPoms ? parentPoms.first() : null
+                    }
+                }
+            }
+            if (!pomLicenseLines.isEmpty()) {
+                new File(targetDir, 'POM-LICENSES.txt').setText(pomLicenseLines.unique().join(System.lineSeparator()), 'UTF-8')
+            }
+
+            if (extracted.isEmpty() && pomLicenseLines.isEmpty()) {
+                def mapping = manualMappings.getProperty(coordinates)
+                if (!mapping) {
+                    missingMappings << "${coordinates}:${module.version}"
+                } else {
+                    def mappedLicense = layout.projectDirectory.file(mapping).asFile
+                    if (!mappedLicense.isFile()) {
+                        throw new GradleException("Mapped license file does not exist for ${coordinates}: ${mapping}")
+                    }
+                    project.copy {
+                        from mappedLicense
+                        into targetDir
+                    }
+                }
+            }
+        }
+        if (!missingMappings.isEmpty()) {
+            throw new GradleException("No license text, POM license metadata, or manual mapping for:\n${missingMappings.join('\n')}")
+        }
+    }
+}
 
 repositories {
     mavenCentral()
@@ -66,9 +169,10 @@ distributions {
     main {
         contents {
             from('LICENSE')
-            from('packaging/assets/ofdrw_LICENSE') {
+            from(tasks.named('collectThirdPartyLicenses')) {
                 into 'third-party-licenses'
             }
+            from('packaging/assets/ofdrw_LICENSE') { into 'third-party-licenses' }
         }
     }
 }
@@ -248,6 +352,7 @@ tasks.register('prepareJpackageInput', Sync) {
     group = 'distribution'
     description = 'Collect application jars and bundled licenses for jpackage.'
     dependsOn tasks.named('jar')
+    dependsOn tasks.named('collectThirdPartyLicenses')
     from(tasks.named('jar'))
     from(configurations.runtimeClasspath) {
         exclude('**/xml-apis-*.jar')
@@ -255,6 +360,9 @@ tasks.register('prepareJpackageInput', Sync) {
         exclude('**/stax-api-*.jar')
     }
     from('packaging/assets/ofdrw_LICENSE') {
+        into 'third-party-licenses'
+    }
+    from(tasks.named('collectThirdPartyLicenses')) {
         into 'third-party-licenses'
     }
     into(packageInputDir)
@@ -296,26 +404,13 @@ tasks.register('packageNoRuntimeZip', Copy) {
     rename { "${appName}-${project.version}-${packagePlatform}-${packageArch}-no-runtime-${packageDate}.zip" }
 }
 
-tasks.register('packageAppImage', Exec) {
-    group = 'distribution'
-    description = 'Build a Linux app image that bundles the runtime.'
-    dependsOn tasks.named('calculateRuntimeModules')
-    onlyIf {
-        isLinux
-    }
-
-    doFirst {
-        def destDir = linuxAppImageDir.get().asFile
-        def runtimeModules = runtimeModulesFile.get().asFile.text.trim()
-        destDir.mkdirs()
-        commandLine = linuxAppImageArgs(destDir, runtimeModules)
-    }
-}
-
 tasks.register('calculateRuntimeModules') {
     group = 'distribution'
     description = 'Analyze application dependencies with jdeps and generate the minimal JDK module list for jpackage.'
     dependsOn tasks.named('prepareJpackageInput')
+    inputs.files(fileTree(packageInputDir) {
+        include '**/*.jar'
+    })
     outputs.file(runtimeModulesFile)
 
     doLast {
@@ -327,39 +422,47 @@ tasks.register('calculateRuntimeModules') {
 
         runtimeModulesOutput.parentFile.mkdirs()
 
-        def jdepsOutputProperty = 'jdeps.runtime.modules'
-        ant.exec(
-                executable: 'jdeps',
-                failonerror: true,
-                outputproperty: jdepsOutputProperty
-        ) {
-            arg(value: '--multi-release')
-            arg(value: JavaVersion.current().majorVersion)
-            arg(value: '--ignore-missing-deps')
-            arg(value: '--recursive')
-            arg(value: '--print-module-deps')
-            arg(value: '--class-path')
-            arg(value: classpathJars.collect { it.absolutePath }.join(File.pathSeparator))
-            arg(value: mainJar.absolutePath)
+        def jdepsOutput = new ByteArrayOutputStream()
+        execOperations.exec {
+            commandLine(
+                    'jdeps',
+                    '--multi-release', JavaVersion.current().majorVersion,
+                    '--ignore-missing-deps',
+                    '--recursive',
+                    '--print-module-deps',
+                    '--class-path', classpathJars.collect { it.absolutePath }.join(File.pathSeparator),
+                    mainJar.absolutePath
+            )
+            standardOutput = jdepsOutput
         }
 
-        def rawJdepsOutput = ant.project.properties[jdepsOutputProperty]?.trim()
-        def detectedModules = rawJdepsOutput
+        def rawJdepsOutput = jdepsOutput.toString('UTF-8').trim()
+        def detectedModuleList = rawJdepsOutput
                 ?.readLines()
                 ?.collect { it.trim() }
                 ?.findAll { it && !it.startsWith('Warning:') }
                 ?.find { it ==~ /[A-Za-z0-9.,_-]+/ }
 
-        if (!detectedModules) {
+        if (!detectedModuleList) {
             throw new GradleException("jdeps did not return a valid runtime module list for ${mainJar.name}. Raw output: ${rawJdepsOutput}")
         }
 
-        runtimeModulesOutput.text = detectedModules + System.lineSeparator()
-        logger.lifecycle("Detected runtime modules: ${detectedModules}")
+        def extraModules = providers.gradleProperty('ofd2pdf.extraModules').getOrElse('jdk.unsupported')
+                .split(',')
+                .collect { it.trim() }
+                .findAll { it }
+        def modules = new LinkedHashSet<String>()
+        modules.addAll(detectedModuleList.split(',').collect { it.trim() }.findAll { it })
+        modules.addAll(extraModules)
+        if (modules.any { !(it ==~ /[A-Za-z0-9._-]+/) }) {
+            throw new GradleException("Invalid module name in ofd2pdf.extraModules: ${extraModules}")
+        }
+        runtimeModulesOutput.text = modules.join(',') + System.lineSeparator()
+        logger.lifecycle("Detected runtime modules: ${modules.join(',')}")
     }
 }
 
-tasks.register('packageWindows', Exec) {
+tasks.register('packageWindows') {
     group = 'distribution'
     description = 'Build a Windows installer with jpackage.'
     dependsOn tasks.named('calculateRuntimeModules'), tasks.named('prepareWindowsJpackageResources')
@@ -367,7 +470,7 @@ tasks.register('packageWindows', Exec) {
         isWindows
     }
 
-    doFirst {
+    doLast {
         def outputDir = packageDestDir.get().asFile
         def runtimeModules = runtimeModulesFile.get().asFile.text.trim()
         outputDir.mkdirs()
@@ -385,18 +488,32 @@ tasks.register('packageWindows', Exec) {
                 '--add-modules', runtimeModules,
                 '--jlink-options', jpackageJlinkOptions
         ]
-        commandLine(addIconIfPresent(args, windowsIconFile))
-    }
-
-    doLast {
-        def outputDir = packageDestDir.get().asFile
+        execOperations.exec {
+            commandLine(addIconIfPresent(args, windowsIconFile))
+        }
         def originalFile = new File(outputDir, "${appName}-${project.version}.exe")
         def renamedFile = new File(outputDir, "${appName}-${project.version}-${packagePlatform}-${packageArch}-${packageDate}.exe")
         renamePackagedArtifact(originalFile, renamedFile)
     }
 }
 
-tasks.register('packageDeb', Exec) {
+tasks.register('packageAppImage') {
+    group = 'distribution'
+    description = 'Build a Linux app image that bundles the runtime.'
+    dependsOn tasks.named('calculateRuntimeModules')
+    onlyIf { isLinux }
+
+    doLast {
+        def destDir = linuxAppImageDir.get().asFile
+        def runtimeModules = runtimeModulesFile.get().asFile.text.trim()
+        destDir.mkdirs()
+        execOperations.exec {
+            commandLine(linuxAppImageArgs(destDir, runtimeModules))
+        }
+    }
+}
+
+tasks.register('packageDeb') {
     group = 'distribution'
     description = 'Build a Linux .deb package with jpackage.'
     dependsOn tasks.named('calculateRuntimeModules')
@@ -405,18 +522,16 @@ tasks.register('packageDeb', Exec) {
         isLinux
     }
 
-    doFirst {
+    doLast {
         def outputDir = packageDestDir.get().asFile
         outputDir.mkdirs()
         def appImageDirFile = locateAppImage(linuxAppImageDir.get().asFile)
         if (!appImageDirFile) {
             throw new GradleException("App image directory not found under ${linuxAppImageDir.get().asFile}")
         }
-        commandLine = linuxDebFromAppImageArgs(outputDir, appImageDirFile)
-    }
-
-    doLast {
-        def outputDir = packageDestDir.get().asFile
+        execOperations.exec {
+            commandLine(linuxDebFromAppImageArgs(outputDir, appImageDirFile))
+        }
         def candidates = outputDir.listFiles()?.findAll { file -> file.name.endsWith('.deb') } ?: []
         candidates.each { file ->
             def renamed = "${appName}-${project.version}-${packagePlatform}-${packageArch}-${packageDate}.deb"
