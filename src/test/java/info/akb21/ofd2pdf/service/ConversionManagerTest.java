@@ -1,6 +1,7 @@
 package info.akb21.ofd2pdf.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import info.akb21.ofd2pdf.model.BatchSummary;
@@ -152,6 +153,32 @@ class ConversionManagerTest {
         assertEquals(TaskStatus.FAILED, first.getTaskStatus());
         assertEquals(TaskStatus.FAILED, second.getTaskStatus());
         assertTrue(messages.stream().anyMatch(message -> message.equals("转换超时")), "messages=" + messages);
+    }
+
+    @Test
+    void shouldStartNextWorkerTaskWithoutStaleInterrupt() {
+        ConversionManager manager = new ConversionManager((ofdPath, pdfPath, overwrite) -> {
+            if (ofdPath.getFileName().toString().equals("timeout-1.ofd")) {
+                try {
+                    Thread.sleep(TimeUnit.SECONDS.toMillis(5));
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+                return new ConversionResult(ofdPath, pdfPath, TaskStatus.FAILED, "转换超时", 0);
+            }
+            assertFalse(Thread.currentThread().isInterrupted());
+            return new ConversionResult(ofdPath, pdfPath, TaskStatus.SUCCESS, "转换成功", 0);
+        }, 1, 50, TimeUnit.MILLISECONDS);
+
+        BatchSummary summary = manager.convertAll(
+                List.of(task("timeout-1"), task("timeout-2")),
+                task -> true,
+                (task, update) -> applyUpdate(task, update)
+        );
+
+        assertEquals(1, summary.success());
+        assertEquals(1, summary.failed());
+        assertEquals(0, summary.skipped());
     }
 
     @Test

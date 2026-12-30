@@ -282,6 +282,9 @@ public class ConversionManager {
             Set<ConversionTask> timedOutTasks,
             Map<ConversionTask, Future<?>> taskFutures
     ) {
+        // Clear a stale interrupt before entering conversion; watchdog cancellation of a prior
+        // FutureTask can otherwise leave pool workers with an interrupt that belongs to the prior task.
+        Thread.interrupted();
         ScheduledFuture<?> timeoutFuture = watchdog.schedule(() -> {
             timedOutTasks.add(task);
             Future<?> future = taskFutures.get(task);
@@ -293,6 +296,8 @@ public class ConversionManager {
             updateHandler.accept(task, new TaskUpdate(TaskStatus.RUNNING, "正在转换"));
 
             ConversionResult result = converterService.convert(task.getSourcePath(), targetPath, overwrite);
+            // Narrow race: conversion may publish the product atomically, then timeout wins before
+            // this check; such a result is reported FAILED even though the output file exists.
             if (timedOutTasks.contains(task)) {
                 return TaskStatus.FAILED;
             }
