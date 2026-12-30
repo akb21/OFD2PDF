@@ -248,6 +248,17 @@ class ConversionManagerTest {
         assertEquals(2, summary.success());
     }
 
+    @Test
+    void shouldNormalizeMacTargetPathsCaseInsensitively() {
+        Path upperCasePath = Path.of("/tmp/Invoice.PDF");
+        Path lowerCasePath = Path.of("/tmp/invoice.pdf");
+
+        assertEquals(
+                ConversionManager.normalizedTargetKey(upperCasePath, "Mac OS X"),
+                ConversionManager.normalizedTargetKey(lowerCasePath, "Mac OS X")
+        );
+    }
+
     private static ConversionTask task(String name) {
         return new ConversionTask(
             Path.of("/tmp", name + ".ofd"),

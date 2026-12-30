@@ -152,9 +152,16 @@ public class ConversionManager {
     }
 
     private String normalizedTargetKey(Path target) {
+        return normalizedTargetKey(target, System.getProperty("os.name", ""));
+    }
+
+    static String normalizedTargetKey(Path target, String osName) {
         Path normalized = target.toAbsolutePath().normalize();
         String value = normalized.toString();
-        if (System.getProperty("os.name").toLowerCase(Locale.ROOT).startsWith("windows")) {
+        String normalizedOsName = osName.toLowerCase(Locale.ROOT);
+        if (normalizedOsName.startsWith("windows")
+                || normalizedOsName.startsWith("mac")
+                || normalizedOsName.startsWith("darwin")) {
             value = value.toLowerCase(Locale.ROOT);
         }
         return value;
