@@ -74,6 +74,19 @@ class OfdrwConverterServiceTest {
     }
 
     @Test
+    void shouldNotClassifyZipNamedPathAsCorruptArchive() throws Exception {
+        Path directory = Files.createTempDirectory("ofd2pdf-zip-path");
+        Path source = directory.resolve("source.ofd");
+        Path pathComponent = Files.createFile(directory.resolve("zipfile.ofd"));
+        Files.write(source, "valid source placeholder".getBytes(StandardCharsets.UTF_8));
+
+        ConversionResult result = service.convert(source, pathComponent.resolve("target.pdf"), true);
+
+        assertEquals(TaskStatus.FAILED, result.status());
+        assertEquals("目标文件已存在", result.message());
+    }
+
+    @Test
     void shouldNotPublishOutputWhenThreadIsAlreadyInterrupted() throws Exception {
         Path directory = Files.createTempDirectory("ofd2pdf-interrupted");
         Path source = directory.resolve("source.ofd");
